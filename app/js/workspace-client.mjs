@@ -186,6 +186,20 @@ export const workspaceClient = {
             throw new Error(`Failed to check syntax: ${res.statusText}`);
         }
         return await res.json();
+    },
+
+    async format(path, content) {
+        const res = await fetch(`${API_BASE}/format`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ path, content })
+        });
+        if (!res.ok) {
+            throw new Error(`Failed to format: ${res.statusText}`);
+        }
+        return await res.json();
     }
 };
 

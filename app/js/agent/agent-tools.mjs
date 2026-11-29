@@ -5,6 +5,7 @@ import workspaceClient from '../workspace-client.mjs';
 import { Agent } from './agent.mjs';
 import AIConnections, { resolvePrefillTokens } from '../ai-connections.mjs';
 import syntaxValidator from '../syntax-validator.mjs';
+import { formatOnSave } from '../format-on-save.mjs';
 import { mergePolicies, evaluateCommand } from '../util/command-rules.mjs';
 import { resolveCullTarget } from '../ai-manager-cull-index.mjs';
 import { cleanOutput } from '../util/output-cleanup.mjs';
@@ -1731,6 +1732,13 @@ Snippet: ${r.content || r.snippet || ""}`;
                 this.syntaxErrors[resolvedPath] = syntaxCheck.error;
             }
 
+            // Format-on-save: normalize the valid content before it is written
+            // to disk or the editor buffer (Prettier for JS/HTML/CSS/JSON,
+            // gofmt for Go). Best-effort; falls back to the original content.
+            if (syntaxCheck.valid) {
+                proposedContent = await formatOnSave(resolvedPath, proposedContent, activeSession);
+            }
+
             // 2. Create backup if not already present in the active session for the current milestone
             let backupId = "";
             const existingBackups = (activeSession?.modifiedFiles && activeSession.modifiedFiles[resolvedPath]) || [];
@@ -1847,10 +1855,11 @@ Snippet: ${r.content || r.snippet || ""}`;
             if (syntaxCheck.valid) {
                 delete this.fileFailureCounts[resolvedPath];
                 const editCountMsg = editList.length > 1 ? ` (${editList.length} edits applied)` : "";
+                const syntaxNote = syntaxCheck.supported ? "Syntax checked and verified." : "Syntax not verified, unsupported language.";
                 if (isForgivenessMode) {
-                    return `Successfully edited and validated ${path}${editCountMsg}.`;
+                    return `Successfully edited ${path}${editCountMsg}. ${syntaxNote}`;
                 } else {
-                    return `Successfully edited ${path}${editCountMsg} in memory (Permission Mode). The tab has switched to the side-by-side Diff view for your review. Click 'Apply Changes' at the top to save to disk or 'Discard' / rollback anytime.`;
+                    return `Successfully edited ${path}${editCountMsg} in memory (Permission Mode). The tab has switched to the side-by-side Diff view for your review. Click 'Apply Changes' at the top to save to disk or 'Discard' / rollback anytime. ${syntaxNote}`;
                 }
             } else {
                 this.fileFailureCounts[resolvedPath] = (this.fileFailureCounts[resolvedPath] || 0) + 1;
@@ -2449,6 +2458,12 @@ Snippet: ${r.content || r.snippet || ""}`;
                 this.syntaxErrors[resolvedPath] = syntaxCheck.error;
             }
 
+            // Format-on-save: normalize the valid content before it is written
+            // to disk or the editor buffer. Best-effort; falls back to original.
+            if (syntaxCheck.valid) {
+                content = await formatOnSave(resolvedPath, content, activeSession);
+            }
+
             const shouldOpenTab = shouldOpenForReview || (!shouldAutoRollback && !syntaxCheck.valid);
 
             if (isForgivenessMode && (syntaxCheck.valid || !shouldOpenTab)) {
@@ -2480,7 +2495,8 @@ Snippet: ${r.content || r.snippet || ""}`;
                 }
                 
                 if (syntaxCheck.valid) {
-                    return `Successfully created and validated ${path}.`;
+                    const syntaxNote = syntaxCheck.supported ? "Syntax checked and verified." : "Syntax not verified, unsupported language.";
+                    return `Successfully created ${path}. ${syntaxNote}`;
                 } else {
                     return `Successfully created ${path}.\n⚠️ Notice: File currently has syntax errors (${syntaxCheck.error}). Ensure subsequent edits resolve this before completing the task.`;
                 }

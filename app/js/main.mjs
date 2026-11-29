@@ -17,6 +17,7 @@ import {
 } from "./elements.mjs"
 import { observeFile, unobserveFile } from "./fileSystemObserver.mjs"
 import conduitClient from "./conduit-client.mjs?v=1778190000000"
+import syntaxValidator from "./syntax-validator.mjs"
 
 function updateIndexerStatus(data) {
 	const el = document.getElementById('indexer_status');
@@ -919,6 +920,58 @@ const execCommandPrettify = () => {
 		} catch (er) {
 			console.error("Unable to prettify", e, er)
 		}
+	}
+}
+
+// Extracts a 0-indexed {row, col} from a syntax error message. Handles both
+// the backend tree-sitter format ("line N, col M: ...") and the client Prettier
+// format ("... (N:M) ..."). Returns null when no position can be parsed.
+const parseErrorPosition = (error) => {
+	if (typeof error !== "string" || !error) return null
+	// Backend tree-sitter: "line N, col M: <label>" (1-indexed)
+	let m = error.match(/^line (\d+), col (\d+):/)
+	if (m) {
+		return { row: Math.max(0, parseInt(m[1], 10) - 1), col: Math.max(0, parseInt(m[2], 10) - 1) }
+	}
+	// Client Prettier: "Unexpected token (N:M) ..." or "... at N:M" (1-indexed)
+	m = error.match(/\((\d+):(\d+)\)/) || error.match(/at (\d+):(\d+)/)
+	if (m) {
+		return { row: Math.max(0, parseInt(m[1], 10) - 1), col: Math.max(0, parseInt(m[2], 10) - 1) }
+	}
+	return null
+}
+
+const execCommandValidateSyntax = async () => {
+	const tab = currentTabs.activeTab
+	const path = tab?.config?.path
+	const content = currentEditor.getValue()
+
+	// No file path (unsaved/scratch) or no editor: nothing to validate.
+	if (!path || !currentEditor) return
+
+	const result = await syntaxValidator.validate(path, content)
+	const session = currentEditor.getSession()
+
+	if (!result.valid) {
+		const pos = parseErrorPosition(result.error)
+		session.setAnnotations([
+			{
+				row: pos ? pos.row : 0,
+				column: pos ? pos.col : 0,
+				text: result.error,
+				type: "error",
+			},
+		])
+		currentEditor.execCommand("goToNextError")
+		return
+	}
+
+	// Valid: clear any prior annotations.
+	session.setAnnotations([])
+	if (result.supported === false) {
+		window.modal?.toast?.("Syntax not verified (unsupported language).")
+	} else {
+		window.modal?.toast?.("Syntax OK.")
 	}
 }
 
@@ -3302,6 +3355,22 @@ const keyBinds = [
 		bindKey: { win: "Ctrl+Shift+I", mac: "Command+Shift+I" },
 		exec: () => {
 			execCommandPrettify()
+		},
+	},
+	{
+		target: "editor",
+		name: "validateSyntax",
+		bindKey: { win: "Ctrl+Shift+V", mac: "Command+Shift+V" },
+		exec: () => {
+			execCommandValidateSyntax()
+		},
+	},
+	{
+		target: "editor",
+		name: "validateSyntaxAlt",
+		bindKey: { win: "Alt+V", mac: "Alt+V" },
+		exec: () => {
+			execCommandValidateSyntax()
 		},
 	},
 	{

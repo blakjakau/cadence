@@ -89,6 +89,7 @@ class AIManagerSettings {
             "ai-provider": aiManager.aiProvider,
             forgivenessMode: aiManager.forgivenessMode,
             defaultOpenEditsForReview: aiManager.config.defaultOpenEditsForReview ?? true,
+            formatOnAgentSave: aiManager.config.formatOnAgentSave === true,
         }
         for (const key in providerOptions) {
             values[`${aiManager.aiProvider}-${key}`] = providerOptions[key].value
@@ -99,7 +100,8 @@ class AIManagerSettings {
             { type: "checkbox", id: "use-workspace-settings", label: "Use workspace-specific settings" },
             { type: "checkbox", id: "enableGlowAnimation", label: "Enable Glowing Blob Animation on Chat History" },
             { type: "checkbox", id: "forgivenessMode", label: "Forgiveness Mode (Apply edits immediately, rollback anytime)" },
-            { type: "checkbox", id: "defaultOpenEditsForReview", label: "Open Edits for Review by Default (Forgiveness Mode only)" },
+                { type: "checkbox", id: "defaultOpenEditsForReview", label: "Open Edits for Review by Default (Forgiveness Mode only)" },
+                { type: "checkbox", id: "formatOnAgentSave", label: "Format Files on Agent Save (Prettier for JS/HTML/CSS/JSON, gofmt for Go)" },
             { type: "checkbox", id: "defaultAgentMode", label: "Default Agent Mode for New Chats" },
             { type: "checkbox", id: "defaultPlanningMode", label: "Default Planning Mode for New Chats" },
             { type: "checkbox", id: "defaultAllowSubAgents", label: "Default Allow Sub-Agents for New Chats" },
@@ -249,10 +251,14 @@ class AIManagerSettings {
             await workspaceClient.setSession(aiManager.activeSession.id, aiManager.activeSession);
         }
 
-        // --- Save Open Edits For Review ---
-        aiManager.config.defaultOpenEditsForReview = !!values.defaultOpenEditsForReview;
-        aiManager.openEditsForReview = !!values.defaultOpenEditsForReview;
-        localStorage.setItem("defaultOpenEditsForReview", aiManager.config.defaultOpenEditsForReview);
+            // --- Save Open Edits For Review ---
+            aiManager.config.defaultOpenEditsForReview = !!values.defaultOpenEditsForReview;
+            aiManager.openEditsForReview = !!values.defaultOpenEditsForReview;
+            localStorage.setItem("defaultOpenEditsForReview", aiManager.config.defaultOpenEditsForReview);
+
+            // --- Save Format On Agent Save ---
+            aiManager.config.formatOnAgentSave = !!values.formatOnAgentSave;
+            localStorage.setItem("formatOnAgentSave", aiManager.config.formatOnAgentSave);
         if (aiManager.activeSession) {
             aiManager.activeSession.openEditsForReview = aiManager.config.defaultOpenEditsForReview;
             await workspaceClient.setSession(aiManager.activeSession.id, aiManager.activeSession);
