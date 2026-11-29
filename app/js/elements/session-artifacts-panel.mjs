@@ -193,6 +193,7 @@ export class SessionArtifactsPanel extends Block {
         this.planningModeCheckbox = createToggleRow("accordion-planning-mode", "Planning Mode", "Focus Cadence on generating structured implementation plans before applying edits.", "planning-toggle-wrapper");
         this.forgivenessModeCheckbox = createToggleRow("accordion-forgiveness-mode", "Forgiveness Mode", "Commit edits immediately to disk with robust single-click rollback safety.", "agent-toggle-wrapper");
         this.openEditsForReviewCheckbox = createToggleRow("accordion-open-edits-for-review", "Open Edits for Review", "Open files in editor for diff review (optional in Forgiveness Mode).", "agent-toggle-wrapper");
+        this.formatOnAgentSaveCheckbox = createToggleRow("accordion-format-on-agent-save", "Format on Agent Save", "Format files after the agent writes them (Prettier for JS/HTML/CSS/JSON, gofmt for Go). Inherits the global setting when left at default.", "agent-toggle-wrapper");
         this.allowSubAgentsCheckbox = createToggleRow("accordion-allow-sub-agents", "Allow Sub-Agents", "Allow Cadence to spawn sub-agents to solve smaller tasks.", "sub-agents-toggle-wrapper");
         this.allowRunCommandCheckbox = createToggleRow("accordion-allow-run-command", "Allow Terminal Commands", "Allow Cadence to execute terminal shell commands via the run_command tool.", "run-command-toggle-wrapper");
         {
@@ -338,6 +339,15 @@ export class SessionArtifactsPanel extends Block {
             window.ui.aiManager.openEditsForReview = checked;
             if (session) {
                 session.openEditsForReview = checked;
+                await workspaceClient.setSession(session.id, session);
+            }
+        });
+
+        this.formatOnAgentSaveCheckbox.addEventListener("change", async (e) => {
+            const checked = e.target.checked;
+            const session = this._getTargetSession();
+            if (session) {
+                session.formatOnAgentSave = checked;
                 await workspaceClient.setSession(session.id, session);
             }
         });
@@ -876,8 +886,9 @@ export class SessionArtifactsPanel extends Block {
         this.agentModeCheckbox.checked = session.agentMode ?? (ui.aiManager.config?.defaultAgentMode ?? false);
         this.planningModeCheckbox.checked = session.planningMode ?? (ui.aiManager.config?.defaultPlanningMode ?? true);
         const isForgiveness = session.forgivenessMode ?? (ui.aiManager.config?.defaultForgivenessMode ?? false);
-        this.forgivenessModeCheckbox.checked = isForgiveness;
-        this._updateOpenEditsReviewState(isForgiveness, session.openEditsForReview);
+            this.forgivenessModeCheckbox.checked = isForgiveness;
+            this._updateOpenEditsReviewState(isForgiveness, session.openEditsForReview);
+            this.formatOnAgentSaveCheckbox.checked = session.formatOnAgentSave ?? (ui.aiManager.config?.formatOnAgentSave === true);
         this.allowSubAgentsCheckbox.checked = session.allowSubAgents !== false;
         this.allowRunCommandCheckbox.checked = session.allowRunCommand !== false;
         this.sandboxCommandsCheckbox.checked = session.sandboxCommands ?? (ui.aiManager.config?.defaultSandboxCommands !== false);

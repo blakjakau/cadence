@@ -87,6 +87,7 @@ class AIManager {
 			defaultPlanningMode: localStorage.getItem("defaultPlanningMode") !== "false",
 			defaultForgivenessMode: localStorage.getItem("aiForgivenessMode") === "true",
 			defaultOpenEditsForReview: localStorage.getItem("defaultOpenEditsForReview") !== "false",
+			formatOnAgentSave: localStorage.getItem("formatOnAgentSave") === "true",
 			maxSubAgents: parseInt(localStorage.getItem("maxSubAgents") || "3"),
 			defaultAllowSubAgents: localStorage.getItem("defaultAllowSubAgents") !== "false",
 			defaultAllowRunCommand: localStorage.getItem("defaultAllowRunCommand") !== "false",
@@ -4978,6 +4979,13 @@ ${priorCycleContext}`;
 		} else {
 			this.config.defaultOpenEditsForReview = true;
 			this.openEditsForReview = true;
+		}
+
+		const storedFormatOnAgentSave = localStorage.getItem("formatOnAgentSave");
+		if (storedFormatOnAgentSave !== null) {
+			this.config.formatOnAgentSave = storedFormatOnAgentSave === "true";
+		} else {
+			this.config.formatOnAgentSave = false;
 		}
 
 		const storedMaxSubAgents = localStorage.getItem("maxSubAgents");

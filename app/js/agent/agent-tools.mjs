@@ -5,6 +5,7 @@ import workspaceClient from '../workspace-client.mjs';
 import { Agent } from './agent.mjs';
 import AIConnections, { resolvePrefillTokens } from '../ai-connections.mjs';
 import syntaxValidator from '../syntax-validator.mjs';
+import { formatOnSave } from '../format-on-save.mjs';
 import { mergePolicies, evaluateCommand } from '../util/command-rules.mjs';
 import { resolveCullTarget } from '../ai-manager-cull-index.mjs';
 import { cleanOutput } from '../util/output-cleanup.mjs';
@@ -1731,6 +1732,13 @@ Snippet: ${r.content || r.snippet || ""}`;
                 this.syntaxErrors[resolvedPath] = syntaxCheck.error;
             }
 
+            // Format-on-save: normalize the valid content before it is written
+            // to disk or the editor buffer (Prettier for JS/HTML/CSS/JSON,
+            // gofmt for Go). Best-effort; falls back to the original content.
+            if (syntaxCheck.valid) {
+                proposedContent = await formatOnSave(resolvedPath, proposedContent, activeSession);
+            }
+
             // 2. Create backup if not already present in the active session for the current milestone
             let backupId = "";
             const existingBackups = (activeSession?.modifiedFiles && activeSession.modifiedFiles[resolvedPath]) || [];
@@ -2448,6 +2456,12 @@ Snippet: ${r.content || r.snippet || ""}`;
                 delete this.syntaxErrors[resolvedPath];
             } else {
                 this.syntaxErrors[resolvedPath] = syntaxCheck.error;
+            }
+
+            // Format-on-save: normalize the valid content before it is written
+            // to disk or the editor buffer. Best-effort; falls back to original.
+            if (syntaxCheck.valid) {
+                content = await formatOnSave(resolvedPath, content, activeSession);
             }
 
             const shouldOpenTab = shouldOpenForReview || (!shouldAutoRollback && !syntaxCheck.valid);
