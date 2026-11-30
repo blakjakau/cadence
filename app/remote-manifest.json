@@ -1,0 +1,23 @@
+{
+	"name": "Cadence Remote",
+	"short_name": "Cadence Remote",
+	"description": "Monitor and interact with active Cadence sessions from a separate tab or device.",
+	"id": "/remote",
+	"start_url": "/remote",
+	"scope": "/",
+	"display": "standalone",
+	"display_override": ["standalone", "window-controls-overlay"],
+	"launch_handler": {
+		"client_mode": "focus-existing"
+	},
+	"background_color": "#1e1e1e",
+	"theme_color": "#449cc1",
+	"icons": [
+		{
+			"src": "images/cadence-avatar.svg",
+			"type": "image/svg+xml",
+			"sizes": "any",
+			"purpose": "any"
+		}
+	]
+}

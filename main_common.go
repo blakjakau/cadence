@@ -125,6 +125,7 @@ func createServerMux() *http.ServeMux {
 	mux.HandleFunc("/terminal", terminalServer)
 	mux.HandleFunc("/ws/remote", remoteServer)
 	mux.HandleFunc("/remote-client", remoteClientPageHandler)
+	mux.HandleFunc("/remote", remoteClientPageHandler)
 	mux.HandleFunc("/up", upcheckHandler)
 	mux.HandleFunc("/files", filesApiHandler)
 	mux.HandleFunc("/api/config", appConfigHandler)
