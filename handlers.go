@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,6 +187,18 @@ func checkRequestAuthorization(r *http.Request) bool {
 	}
 	if remoteIP == "127.0.0.1" || remoteIP == "[::1]" { // Check for IPv4 and IPv6 loopback
 		return true // Allow loopback without Origin or API key
+	}
+
+	// For top-level navigations (no Origin header), accept if the Host header
+	// matches an allowed origin's host. This allows remote clients to load
+	// pages directly via a domain (e.g. https://cadence.jakbox.dev/remote-client).
+	host := r.Host
+	if host != "" {
+		for origin := range allowedOrigins {
+			if u, err := url.Parse(origin); err == nil && u.Host == host {
+				return true
+			}
+		}
 	}
 
 	// No Origin header: check for required API key.

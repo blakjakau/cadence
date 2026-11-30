@@ -18,6 +18,8 @@ import {
 import { observeFile, unobserveFile } from "./fileSystemObserver.mjs"
 import conduitClient from "./conduit-client.mjs?v=1778190000000"
 import syntaxValidator from "./syntax-validator.mjs"
+import aiManager from "./ai-manager.mjs"
+import remoteService from "./remote-service.mjs"
 
 function updateIndexerStatus(data) {
 	const el = document.getElementById('indexer_status');
@@ -69,7 +71,7 @@ conduitClient.on('write', (msg) => {
 });
 
 conduitClient.on('connect', () => {
-	if (workspace && workspace.folders) {
+	if (workspace && workspace.folders && workspace.folders.length > 0) {
 		conduitClient.wsSetActiveRoots(workspace.folders).catch(e => console.warn(e));
 	}
 	conduitClient.wsGetIndexerStatus().then(res => {
@@ -133,6 +135,7 @@ function safeString(string) {
 ui.create()
 window.ui = ui
 window.modal = Modal // Assign the singleton instance
+remoteService.init(aiManager)
 window.code = {
 	version: (() => {
 		const last = "0.8.0"
@@ -3045,7 +3048,7 @@ const defaultTab = (targetTabs) => {
 		session: defaultSession,
 		defaultStatusIcon: "description",
 	})
-	setupSessionChangeListener(newSession, tab)
+	setupSessionChangeListener(defaultSession, tab)
 
 	// Determine which editor and media view to use based on the targetTabs
 	let editorToUse = leftEdit

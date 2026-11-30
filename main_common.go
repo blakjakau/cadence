@@ -123,6 +123,8 @@ func runCadenceServer(block bool) {
 func createServerMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/terminal", terminalServer)
+	mux.HandleFunc("/ws/remote", remoteServer)
+	mux.HandleFunc("/remote-client", remoteClientPageHandler)
 	mux.HandleFunc("/up", upcheckHandler)
 	mux.HandleFunc("/files", filesApiHandler)
 	mux.HandleFunc("/api/config", appConfigHandler)
@@ -245,6 +247,7 @@ const version = "0.1.2"
 var port = "3022"
 var allowedOrigins = map[string]bool{
 	"https://cadence.jakbox.dev": true,
+	"https://cadence-dev.jakbox.dev": true,
 	"https://cadence.jakbox.net": true,
 	"https://code.jakbox.dev":    true,
 	"https://code.jakbox.net":    true,

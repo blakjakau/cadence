@@ -1,0 +1,212 @@
+<svg id="cadence-avatar" class="cadence-avatar" viewBox="50 50 175 150" width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Core Glow Filter -->
+    <filter id="core-glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5" result="blur-sm" />
+      <feGaussianBlur stdDeviation="12" result="blur-lg" />
+      <feMerge>
+        <feMergeNode in="blur-lg" />
+        <feMergeNode in="blur-sm" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Bracket Glow Filter -->
+    <filter id="bracket-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Bracket Gradients -->
+    <linearGradient id="bracket-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32" />
+      <stop offset="50%" stop-color="#0284c7" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0.28" />
+    </linearGradient>
+
+    <linearGradient id="bracket-stroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="50%" stop-color="#0ea5e9" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+
+    <!-- Core Plasma Gradient -->
+    <radialGradient id="core-radial" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="48%" stop-color="#38bdf8" stop-opacity="0.2" />
+      <stop offset="72%" stop-color="#e0f2fe" stop-opacity="0.95" />
+      <stop offset="86%" stop-color="#0284c7" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#0369a1" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <style>
+    .cadence-avatar {
+      --pulse-speed: 3.2s;
+      --orbit-speed: 18s;
+      --bracket-shift: 0px;
+      --core-scale: 1;
+      --glow-opacity: 0.75;
+      overflow: visible;
+    }
+
+    /* State modifiers triggered via JS class toggle */
+    .cadence-avatar.is-active,
+    .cadence-avatar.is-thinking {
+      --pulse-speed: 1.1s;
+      --orbit-speed: 4.5s;
+      --bracket-shift: -4px;
+      --core-scale: 1.12;
+      --glow-opacity: 1;
+    }
+
+    .cadence-avatar.is-streaming {
+      --pulse-speed: 0.65s;
+      --orbit-speed: 2.2s;
+      --bracket-shift: -6px;
+      --core-scale: 1.18;
+      --glow-opacity: 1;
+    }
+
+    /* Core Animations */
+    .core-group {
+      transform-origin: 128px 128px;
+      transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+      transform: scale(var(--core-scale));
+    }
+
+    .core-plasma {
+      transform-origin: 128px 128px;
+      animation: core-breathe var(--pulse-speed) ease-in-out infinite;
+    }
+
+    .core-ripple {
+      transform-origin: 128px 128px;
+      opacity: 0;
+    }
+
+    .cadence-avatar.is-active .core-ripple,
+    .cadence-avatar.is-thinking .core-ripple,
+    .cadence-avatar.is-streaming .core-ripple {
+      animation: ripple-out var(--pulse-speed) cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+
+    /* Concentric Telemetry Rings */
+    .ring-cw {
+      transform-origin: 128px 128px;
+      animation: spin-cw var(--orbit-speed) linear infinite;
+    }
+
+    .ring-ccw {
+      transform-origin: 128px 128px;
+      animation: spin-ccw calc(var(--orbit-speed) * 1.4) linear infinite;
+    }
+
+    /* Angled Caret Brackets */
+    .bracket-left,
+    .bracket-right {
+      transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), filter 0.35s ease;
+    }
+
+    .bracket-left {
+      transform: translateX(var(--bracket-shift));
+    }
+
+    .bracket-right {
+      transform: translateX(calc(var(--bracket-shift) * -1));
+    }
+
+    @keyframes core-breathe {
+      0%, 100% {
+        transform: scale(0.95);
+        opacity: calc(var(--glow-opacity) * 0.85);
+      }
+      50% {
+        transform: scale(1.06);
+        opacity: var(--glow-opacity);
+      }
+    }
+
+    @keyframes ripple-out {
+      0% {
+        transform: scale(0.75);
+        opacity: 0.75;
+      }
+      100% {
+        transform: scale(1.65);
+        opacity: 0;
+      }
+    }
+
+    @keyframes spin-cw {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes spin-ccw {
+      from { transform: rotate(360deg); }
+      to { transform: rotate(0deg); }
+    }
+  </style>
+
+  <!-- Subtle Outer Telemetry Arcs -->
+  <g fill="none" stroke="#38bdf8" stroke-opacity="0.22">
+    <circle cx="128" cy="128" r="64" stroke-width="0.75" />
+    <circle class="ring-cw" cx="128" cy="128" r="56" stroke-width="1" stroke-dasharray="18 8 4 8" />
+    <circle class="ring-ccw" cx="128" cy="128" r="48" stroke-width="1.5" stroke-dasharray="2 4" stroke-opacity="0.4" />
+    <circle cx="128" cy="128" r="41" stroke-width="0.75" stroke-opacity="0.35" />
+  </g>
+
+  <!-- Central Glowing Core -->
+  <g class="core-group" filter="url(#core-glow)">
+    <!-- Expandable Pulse Wave (Active on class trigger) -->
+    <circle class="core-ripple" cx="128" cy="128" r="26" fill="none" stroke="#7dd3fc" stroke-width="2" />
+
+    <!-- Plasma Ring -->
+    <circle class="core-plasma" cx="128" cy="128" r="32" fill="url(#core-radial)" />
+    <circle class="core-plasma" cx="128" cy="128" r="24" fill="none" stroke="#e0f2fe" stroke-width="2.5" stroke-opacity="0.9" />
+
+    <!-- Inner Aperture Ring -->
+    <circle class="ring-cw" cx="128" cy="128" r="14" fill="none" stroke="#7dd3fc" stroke-width="1.25" stroke-dasharray="28 16" stroke-opacity="0.85" />
+    <circle cx="128" cy="128" r="8" fill="#0c1420" stroke="#38bdf8" stroke-width="1" stroke-opacity="0.6" />
+  </g>
+
+  <!-- Left Angled Caret Bracket -->
+  <g class="bracket-left" filter="url(#bracket-glow)">
+    <path d="M 88 74 L 106 74 L 68 128 L 106 182 L 88 182 L 46 128 Z"
+          fill="url(#bracket-fill)"
+          stroke="url(#bracket-stroke)"
+          stroke-width="2"
+          stroke-linejoin="round" />
+    <!-- Internal Tech Segment Lines -->
+    <path d="M 82 88 L 93 88 L 62 128 L 93 168 L 82 168 L 53 128 Z"
+          fill="none"
+          stroke="#7dd3fc"
+          stroke-width="0.75"
+          stroke-opacity="0.4" />
+    <line x1="56" y1="120" x2="67" y2="120" stroke="#bae6fd" stroke-width="1" stroke-opacity="0.55" />
+    <line x1="53" y1="128" x2="64" y2="128" stroke="#bae6fd" stroke-width="1" stroke-opacity="0.7" />
+    <line x1="56" y1="136" x2="67" y2="136" stroke="#bae6fd" stroke-width="1" stroke-opacity="0.55" />
+  </g>
+
+  <!-- Right Angled Caret Bracket -->
+  <g class="bracket-right" filter="url(#bracket-glow)">
+    <path d="M 168 74 L 150 74 L 188 128 L 150 182 L 168 182 L 210 128 Z"
+          fill="url(#bracket-fill)"
+          stroke="url(#bracket-stroke)"
+          stroke-width="2"
+          stroke-linejoin="round" />
+    <!-- Internal Tech Segment Lines -->
+    <path d="M 174 88 L 163 88 L 194 128 L 163 168 L 174 168 L 203 128 Z"
+          fill="none"
+          stroke="#7dd3fc"
+          stroke-width="0.75"
+          stroke-opacity="0.4" />
+    <line x1="200" y1="120" x2="189" y2="120" stroke="#bae6fd" stroke-width="1" stroke-opacity="0.55" />
+    <line x1="203" y1="128" x2="192" y2="128" stroke="#bae6fd" stroke-width="1" stroke-opacity="0.7" />
+    <line x1="200" y1="136" x2="189" y2="136" stroke="#bae6fd" stroke-width="1" stroke-opacity="0.55" />
+  </g>
+</svg>
