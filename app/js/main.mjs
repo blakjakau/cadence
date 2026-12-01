@@ -1091,7 +1091,11 @@ const execCommandRemoveAllFolders = () => {
 	}, 400)
 }
 
-const execCommandRefreshFolders = () => {}
+const execCommandRefreshFolders = () => {
+	if (window.ui?.fileList?.refreshFolders) {
+		window.ui.fileList.refreshFolders();
+	}
+}
 
 const execCommandRefreshOpenFiles = async () => {
 	const tabsToReload = []

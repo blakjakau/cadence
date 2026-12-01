@@ -140,9 +140,37 @@ export class FileList extends ContentFill {
 	    }
 	}
 
+	// Re-read every root node directly (no DOM dependency) and regenerate the index.
+	// This is the single source of truth for "refresh all roots".
+	async refreshFolders() {
+		if (!this._tree) return;
+		for (const root of this._tree) {
+			if (root.isDir) {
+				root.tree = await readAndOrderDirectory(root);
+			}
+		}
+		// Re-render (preserves open folders via this._openFolders) and regenerate the index.
+		this.files = this._tree;
+	}
+
+	// True when `path` is the workspace root ("." is handled by the caller) or
+	// exactly matches a top-level root node in this._tree.
+	_isRootPath(path) {
+		if (!this._tree) return false;
+		for (const root of this._tree) {
+			if (path === buildPath(root)) return true;
+		}
+		return false;
+	}
+
 	async refreshFolder(folderHandle) {
 		if (!folderHandle) return;
 		const path = buildPath(folderHandle);
+		// Root-level changes (top-level create/rename/delete arrive as "." or the
+		// root path) have no matching DOM item, so refresh all roots instead.
+		if (path === "." || this._isRootPath(path)) {
+			return this.refreshFolders();
+		}
 		const folderItem = this.querySelector(`ui-file-item[title="${path}"]`);
 		if (folderItem && folderItem.item.isDir) {
 			folderItem.setAttribute("loading", "true");
