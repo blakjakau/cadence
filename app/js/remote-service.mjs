@@ -324,6 +324,20 @@ class RemoteService {
 				return;
 			}
 
+			if (phase === "tool_done") {
+				// Tool call completed — send a compact status update so the remote
+				// client can flip the card badge from INVOKED to SUCCESS/FAILED.
+				this._send({
+					type: "tool_status",
+					sessionId: sid,
+					messageId,
+					toolCallId: updateData?.toolCallId,
+					toolName: updateData?.toolName,
+					success: updateData?.success,
+				});
+				return;
+			}
+
 			if (phase === "error") {
 				this._flushStream(sid);
 				this._send({ type: "error", sessionId: sid, messageId, message: error || "Unknown error" });

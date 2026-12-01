@@ -936,6 +936,15 @@ export class Agent {
 						toolResult = `Error: User rejected the change to ${toolCall.arguments.path || "file"}.`;
 					}
 
+					// Notify remote clients that this tool call has completed
+					// (so they can flip the card badge from INVOKED to SUCCESS/FAILED).
+					const toolSucceeded = approved && !toolResult.startsWith("Error");
+					aiManager._notifyRemoteStream(session.id, modelMessageId, null, {
+						toolCallId: toolCall.id,
+						toolName: toolCall.name,
+						success: toolSucceeded,
+					}, "tool_done");
+
 					// Check wait conditions
 					if (toolCall.name === "create_sub_agent") {
 						const match = toolResult.match(/\[Sub-Agent (ai-session-[a-f0-9-]+) spawned/);

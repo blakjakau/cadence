@@ -2,7 +2,7 @@
 // Standalone remote client page — connects to /ws/remote as role=client.
 // Provides session list, chat view, prompt input, and real-time stream display.
 
-import { Button, Block, Inline, Icon } from './elements.mjs';
+import { Button, Block, Inline, Icon, Menu, MenuItem } from './elements.mjs';
 
 const md = window.markdownit({ html: true, linkify: true, breaks: true });
 
@@ -17,6 +17,8 @@ class RemoteClient {
 		this.messages = new Map(); // sessionId -> [messages]
 		this._streamingMessageId = null;
 		this._streamingEl = null;
+		this._pendingStreamUpdate = null;
+		this._streamFrameScheduled = false;
 		this._renderedLength = 0;
 		this._lastToolCallCount = -1;
 		this._settledText = "";
@@ -48,6 +50,26 @@ class RemoteClient {
 			this._send({ type: "create_session" });
 		});
 		document.querySelector(".panel-header-actions").append(this.elBtnNewSession);
+
+		// Settings (update-rate) button + menu
+		this.updateRate = this._loadUpdateRate();
+		this.elBtnSettings = new Button("");
+		this.elBtnSettings.icon = "settings";
+		this.elBtnSettings.className = "header-btn";
+		this.elBtnSettings.title = "Settings";
+		this.elBtnSettings.id = "remoteRateBtn";
+		document.querySelector(".header-right").prepend(this.elBtnSettings);
+
+		this.elRateMenu = new Menu();
+		this.elRateMenu.setAttribute("attachTo", "#remoteRateBtn");
+		this.elRateMenu.setAttribute("slim", "");
+		this.elRateMenu.addEventListener("click", (e) => {
+			const item = e.target?.closest?.("ui-menu-item");
+			const rate = item?.getAttribute("rate");
+			if (rate) this._setUpdateRate(rate);
+		});
+		document.body.append(this.elRateMenu);
+		this._buildRateMenu();
 
 		const inputRow = document.querySelector(".input-row");
 		this.elBtnStop = new Button();
@@ -99,6 +121,20 @@ class RemoteClient {
 			this._reconnectAttempts = 0;
 			this._setStatus("connected");
 			ws.send(JSON.stringify({ type: "connect", role: "client", instanceId: this.instanceId }));
+			ws.send(JSON.stringify({ type: "set_rate", rate: RemoteClient._rateToInt(this.updateRate) }));
+			// After a reconnect, refresh the active session so any turns that
+			// completed while we were offline are shown. The session_data
+			// response re-renders the active session.
+			//
+			// If the page went inactive mid-stream (last frame wasn't a "done"),
+			// an in-flight stream snapshot can arrive before the stored session
+			// data — rendering it would create the live turn on a partial chat
+			// and let it join the old mid-segment. Defer stream rendering until
+			// the session storage (latest turns) has been rendered.
+			if (this.activeSessionId) {
+				this._awaitingSessionRender = true;
+				this._send({ type: "get_session", sessionId: this.activeSessionId });
+			}
 		};
 
 		ws.onmessage = (event) => {
@@ -110,7 +146,11 @@ class RemoteClient {
 			}
 		};
 
-		ws.onclose = () => {
+			ws.onclose = () => {
+			// Discard any unrendered update so a stale snapshot isn't applied
+			// after reconnect.
+			this._pendingStreamUpdate = null;
+			this._streamFrameScheduled = false;
 			this.connected = false;
 			this._setStatus("disconnected");
 			this._scheduleReconnect();
@@ -135,6 +175,56 @@ class RemoteClient {
 		if (this.ws && this.ws.readyState === WebSocket.OPEN) {
 			this.ws.send(JSON.stringify(data));
 		}
+	}
+
+	// --- Settings (update rate) ---
+
+	// Allowed rates: 1, 2, 3, 4 updates/sec, or "realtime" (unthrottled).
+	static _UPDATE_RATES = ["1", "2", "3", "4", "realtime"];
+
+	// Convert a UI rate string to the backend integer (0 = realtime).
+	static _rateToInt(rate) {
+		return rate === "realtime" ? 0 : parseInt(rate, 10);
+	}
+
+	_loadUpdateRate() {
+		try {
+			const v = localStorage.getItem("cadence_remote_update_rate");
+			if (RemoteClient._UPDATE_RATES.includes(v)) return v;
+		} catch (e) { /* ignore */ }
+		return "4"; // default
+	}
+
+	_saveUpdateRate(rate) {
+		try {
+			localStorage.setItem("cadence_remote_update_rate", rate);
+		} catch (e) { /* ignore */ }
+	}
+
+	_buildRateMenu() {
+		for (const rate of RemoteClient._UPDATE_RATES) {
+			const item = new MenuItem(rate === "realtime" ? "Realtime" : `${rate}/s`);
+			item.setAttribute("rate", rate);
+			if (rate === this.updateRate) item.setAttribute("icon", "done");
+			this.elRateMenu.append(item);
+		}
+	}
+
+	_setUpdateRate(rate) {
+		if (!RemoteClient._UPDATE_RATES.includes(rate)) return;
+		this.updateRate = rate;
+		this._saveUpdateRate(rate);
+		this._send({ type: "set_rate", rate: RemoteClient._rateToInt(rate) });
+		// Reflect selection in the menu
+		this.elRateMenu.querySelectorAll("ui-menu-item").forEach((el) => {
+			if (el.getAttribute("rate") === rate) {
+				el.setAttribute("icon", "done");
+				el._icon.innerHTML = "done";
+			} else {
+				el.removeAttribute("icon");
+				el._icon.innerHTML = "";
+			}
+		});
 	}
 
 	// --- Message Handling ---
@@ -182,7 +272,14 @@ class RemoteClient {
 			case "stream_update":
 				this._handleStreamUpdate(msg);
 				break;
+			case "tool_status":
+				this._handleToolStatus(msg);
+				break;
 			case "done":
+				// A done frame must never be processed before its predecessor
+				// stream update has rendered (it holds the final tool-call params,
+				// content, etc.). Flush any pending update synchronously first.
+				this._flushPendingStream();
 				this._handleDone(msg);
 				break;
 			case "error":
@@ -233,6 +330,12 @@ class RemoteClient {
 		// If this is the active session, re-render (skip if streaming is active to avoid wiping the stream element)
 		if (sessionId === this.activeSessionId && !this._streamingEl) {
 			this._renderMessages(sessionId);
+			// Session storage has been rendered — allow deferred stream updates
+			// (held back since reconnect) to render on top of the fresh history.
+			if (this._awaitingSessionRender) {
+				this._awaitingSessionRender = false;
+				this._flushPendingStream();
+			}
 		}
 	}
 
@@ -251,8 +354,40 @@ class RemoteClient {
 
 	// --- Streaming ---
 
+	// Stream updates carry a cumulative fullResponse, so they are idempotent
+	// snapshots. We coalesce them into a single rAF: each new update simply
+	// replaces the unprocessed one. A "done" frame is the exception — it must
+	// see the rendered state of the last update, so it force-flushes first.
 	_handleStreamUpdate(msg) {
+		this._pendingStreamUpdate = msg;
+		if (this._streamFrameScheduled) return;
+		this._streamFrameScheduled = true;
+		requestAnimationFrame(() => {
+			this._streamFrameScheduled = false;
+			this._flushPendingStream();
+		});
+	}
+
+	// Render the latest buffered stream update (if any). Idempotent — safe to
+	// call from both the rAF callback and a force-flush from _handleDone.
+	_flushPendingStream() {
+		const msg = this._pendingStreamUpdate;
+		if (!msg) return;
+		this._pendingStreamUpdate = null;
+		this._renderStreamUpdate(msg);
+	}
+
+	_renderStreamUpdate(msg) {
 		const { sessionId, messageId, fullResponse, updateData } = msg;
+
+		// After a reconnect, defer stream rendering until the stored session
+		// (latest turns) has been rendered — otherwise an in-flight snapshot
+		// would create the live turn on a partial chat and join the old
+		// mid-segment. The pending update is re-flushed once the gate clears.
+		if (this._awaitingSessionRender) {
+			this._pendingStreamUpdate = msg;
+			return;
+		}
 
 		// Auto-follow: if a new stream starts for a non-active session, switch to it
 		if (sessionId !== this.activeSessionId) {
@@ -349,19 +484,24 @@ class RemoteClient {
 		// Finalize the streaming element in place (no re-render)
 		if (this._streamingEl) {
 			this._streamingEl.classList.remove("streaming");
-			// Update tool card badges from INVOKED to SUCCESS
-			const cards = this._streamingEl.querySelectorAll(".tool-card");
-			for (const card of cards) {
-				card.classList.remove("status-invoked");
-				card.classList.add("status-success");
-				const badge = card.querySelector(".tool-card-badge");
-				if (badge) badge.textContent = "SUCCESS";
+			// Defensive: ensure tool cards show the final (complete) args before
+			// we clear the tracked state. The rAF flush above normally covers this,
+			// but guard against the last update's args not yet being applied.
+			const finalToolCalls = this._lastStreamContent?.toolCalls;
+			if (finalToolCalls && finalToolCalls.length > 0) {
+				this._renderToolCards(this._streamingEl, finalToolCalls);
 			}
+			// NOTE: We do NOT blindly set all cards to SUCCESS here.
+			// Tool execution happens AFTER the model response completes,
+			// so tool_status messages arrive after this done. They update
+			// individual cards via _renderedToolCallIds (kept alive below).
 		}
 		this._streamingMessageId = null;
 		this._streamingEl = null;
 		this._lastStreamContent = null;
-		this._renderedToolCallIds = null;
+		// Keep _renderedToolCallIds alive — tool_status messages arrive after
+		// done (tools execute post-response) and need to find cards by id.
+		// It'll be replaced when the next streaming turn starts.
 
 		// If the done message carries a pending approval, add it to the session
 		// and render it in chat for user interaction
@@ -382,6 +522,47 @@ class RemoteClient {
 		this._setStopVisible(false);
 		this._setAvatarState("idle");
 		this._scrollToBottom();
+	}
+
+	_handleToolStatus(msg) {
+		const { sessionId, toolCallId, success } = msg;
+		if (sessionId !== this.activeSessionId) return;
+
+		// Find the tool card element via the rendered map
+		const card = this._renderedToolCallIds?.get(toolCallId);
+		if (card) {
+			const status = success ? "success" : "failed";
+			card.classList.remove("status-invoked", "status-success", "status-failed");
+			card.classList.add(`status-${status}`);
+			const badge = card.querySelector(".tool-card-badge");
+			if (badge) badge.textContent = success ? "SUCCESS" : "FAILED";
+		}
+
+		// Update the stored message's toolCalls status so re-renders are correct
+		const msgs = this.messages.get(sessionId) || [];
+		for (const m of msgs) {
+			if (m.toolCalls) {
+				const tc = m.toolCalls.find(t => {
+					const fc = t.functionCall || t.function || t;
+					return (fc.id || t.id) === toolCallId;
+				});
+				if (tc) {
+					tc.status = success ? "success" : "failed";
+				}
+			}
+		}
+
+		// Update the turn title (chips) to reflect the new status
+		const turnEl = card?.closest(".model-turn");
+		if (turnEl) {
+			const summary = turnEl.querySelector(".model-turn-header .turn-summary");
+			if (summary && msg.messageId) {
+				const modelMsg = msgs.find(m => m.id === msg.messageId);
+				if (modelMsg) {
+					summary.innerHTML = this._buildTurnSummary(modelMsg);
+				}
+			}
+		}
 	}
 
 	_handleError(msg) {
@@ -1165,7 +1346,11 @@ class RemoteClient {
 			if (summary) {
 				summary.innerHTML = this._buildTurnSummary({ content: text, toolCalls });
 			}
-			// Render new tool cards in the body
+		}
+		// Always refresh tool cards — args (e.g. read_file path) grow token-by-token
+		// while the call count stays constant, so the in-place update in
+		// _renderToolCards must run on every update, not just when count changes.
+		if (toolCount > 0) {
 			this._renderToolCards(el, toolCalls);
 		}
 

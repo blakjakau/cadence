@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -42,6 +43,14 @@ type remoteClientConn struct {
 	conn       *websocket.Conn
 	instanceId string
 	mu         sync.Mutex // protects WriteJSON
+
+	// --- Per-client stream throttling (queue / replace / flush) ---
+	// stream updates are cumulative snapshots, so we only ever need to buffer
+	// the latest one. The client sets a rate (updates/sec); 0 = realtime.
+	throttleMu sync.Mutex  // protects rate, pending, flushTimer
+	rate       int         // updates/sec; 0 = realtime (default 4)
+	pending    interface{} // latest un-flushed stream_update (replaced on write)
+	flushTimer *time.Timer // scheduled flush; nil when idle
 }
 
 // remotePrimaryConn is a Cadence primary window (machine A) connected to the relay.
@@ -104,7 +113,10 @@ func remoteServer(w http.ResponseWriter, r *http.Request) {
 
 // handleRemoteClient manages the read loop for a remote client connection.
 func handleRemoteClient(ws *websocket.Conn, instanceId string) {
-	rc := &remoteClientConn{conn: ws, instanceId: instanceId}
+	// Default throttle is 4 updates/sec (250ms) — feels realtime without the
+	// transport/render cost of true realtime on mobile. The client can change
+	// this anytime via the "set_rate" command.
+	rc := &remoteClientConn{conn: ws, instanceId: instanceId, rate: 4}
 
 	// Register
 	remoteRelayInstance.mu.Lock()
@@ -183,6 +195,11 @@ func handleClientCommand(rc *remoteClientConn, msg map[string]interface{}) {
 	msgType, _ := msg["type"].(string)
 
 	switch msgType {
+	case "set_rate":
+		// The client sets its own stream update rate (updates/sec).
+		// 0 = realtime. Values are clamped to [0, 100].
+		rc.setRate(toInt(msg["rate"]))
+
 	case "list_sessions", "open_session", "send_prompt", "stop", "get_session", "respond_approval", "create_session":
 		// Rewrite type with cmd_ prefix and forward to all primaries.
 		cmd := make(map[string]interface{}, len(msg))
@@ -200,13 +217,128 @@ func handleClientCommand(rc *remoteClientConn, msg map[string]interface{}) {
 	}
 }
 
+// toInt converts a JSON number (float64) to an int, defaulting to 0.
+func toInt(v interface{}) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	default:
+		return 0
+	}
+}
+
+// setRate updates the client's stream throttle rate (updates/sec; 0 = realtime).
+// A fixed-cadence flush timer is (re)started so updates are delivered at the
+// requested rate. If the rate is set to realtime, any pending update is flushed
+// immediately.
+func (rc *remoteClientConn) setRate(rate int) {
+	if rate < 0 {
+		rate = 0
+	}
+	if rate > 100 {
+		rate = 100
+	}
+	rc.throttleMu.Lock()
+	rc.rate = rate
+	rc.startFlushTimerLocked()
+	if rate == 0 && rc.pending != nil {
+		rc.flushLocked()
+	}
+	rc.throttleMu.Unlock()
+}
+
+// startFlushTimerLocked (re)starts the fixed-cadence flush timer for the current
+// rate. The timer fires every 1/rate seconds and flushes whatever is pending;
+// it does NOT reset on each incoming update, so the delivery cadence is
+// independent of how fast the model emits. The caller must hold rc.throttleMu.
+func (rc *remoteClientConn) startFlushTimerLocked() {
+	if rc.flushTimer != nil {
+		rc.flushTimer.Stop()
+		rc.flushTimer = nil
+	}
+	if rc.rate > 0 {
+		rc.flushTimer = time.AfterFunc(rc.flushInterval(), func() {
+			rc.throttleMu.Lock()
+			rc.flushLocked()
+			rc.startFlushTimerLocked()
+			rc.throttleMu.Unlock()
+		})
+	}
+}
+
+// enqueueStream buffers a cumulative stream_update for this client. The latest
+// update replaces any pending one (no queue of deltas needed). Delivery is
+// driven by the fixed-cadence flush timer started in setRate (or immediately,
+// when the rate is realtime).
+func (rc *remoteClientConn) enqueueStream(msg interface{}) {
+	rc.throttleMu.Lock()
+	rc.pending = msg
+	if rc.rate > 0 {
+		// Ensure the cadence timer is running (e.g. it was stopped by a
+		// transient realtime setting).
+		if rc.flushTimer == nil {
+			rc.startFlushTimerLocked()
+		}
+	} else {
+		rc.flushLocked()
+	}
+	rc.throttleMu.Unlock()
+}
+
+// flushLocked writes the pending stream_update (if any) to the client.
+// The caller must hold rc.throttleMu.
+func (rc *remoteClientConn) flushLocked() {
+	if rc.pending == nil {
+		return
+	}
+	msg := rc.pending
+	rc.pending = nil
+	rc.mu.Lock()
+	err := rc.conn.WriteJSON(msg)
+	rc.mu.Unlock()
+	if err != nil {
+		log.Printf("[REMOTE] Error flushing stream to client %s: %v", rc.instanceId, err)
+	}
+}
+
+// flushInterval returns the timer duration for the current rate.
+func (rc *remoteClientConn) flushInterval() time.Duration {
+	if rc.rate <= 0 {
+		return 0
+	}
+	return time.Duration(float64(time.Second) / float64(rc.rate))
+}
+
+// sendImmediate flushes any pending stream_update first, then sends msg.
+// This guarantees the "previous frame MUST render" invariant: a state
+// transition (done/error/sessions/session_data) is never delivered before the
+// stream snapshot it completes.
+func (rc *remoteClientConn) sendImmediate(msg interface{}) {
+	rc.throttleMu.Lock()
+	if rc.flushTimer != nil {
+		rc.flushTimer.Stop()
+		rc.flushTimer = nil
+	}
+	rc.flushLocked()
+	rc.throttleMu.Unlock()
+
+	rc.mu.Lock()
+	err := rc.conn.WriteJSON(msg)
+	rc.mu.Unlock()
+	if err != nil {
+		log.Printf("[REMOTE] Error sending to client %s: %v", rc.instanceId, err)
+	}
+}
+
 // handlePrimaryResponse relays a response from a primary window to all connected
 // remote clients.
 func handlePrimaryResponse(rp *remotePrimaryConn, msg map[string]interface{}) {
 	msgType, _ := msg["type"].(string)
 
 	switch msgType {
-	case "sessions_response", "session_data_response", "stream_update", "done", "error":
+	case "sessions_response", "session_data_response", "stream_update", "done", "error", "tool_status":
 		// Rewrite *_response types back to their client-facing names.
 		out := make(map[string]interface{}, len(msg))
 		for k, v := range msg {
@@ -243,16 +375,23 @@ func broadcastToPrimaries(msg interface{}) {
 }
 
 // broadcastToClients sends a JSON message to all connected remote clients.
+// stream_update messages are throttled per client (queue/replace/flush); all
+// other message types are state transitions and are delivered immediately,
+// flushing any pending stream update first to preserve ordering.
 func broadcastToClients(msg interface{}) {
 	remoteRelayInstance.mu.RLock()
-	defer remoteRelayInstance.mu.RUnlock()
-
+	clients := make([]*remoteClientConn, 0, len(remoteRelayInstance.clients))
 	for _, rc := range remoteRelayInstance.clients {
-		rc.mu.Lock()
-		err := rc.conn.WriteJSON(msg)
-		rc.mu.Unlock()
-		if err != nil {
-			log.Printf("[REMOTE] Error writing to client %s: %v", rc.instanceId, err)
+		clients = append(clients, rc)
+	}
+	remoteRelayInstance.mu.RUnlock()
+
+	msgType, _ := msg.(map[string]interface{})["type"].(string)
+	for _, rc := range clients {
+		if msgType == "stream_update" {
+			rc.enqueueStream(msg)
+		} else {
+			rc.sendImmediate(msg)
 		}
 	}
 }
