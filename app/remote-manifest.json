@@ -14,7 +14,7 @@
 	"theme_color": "#449cc1",
 	"icons": [
 		{
-			"src": "images/cadence-avatar.svg",
+			"src": "/images/cadence-avatar.svg",
 			"type": "image/svg+xml",
 			"sizes": "any",
 			"purpose": "any"

@@ -1249,6 +1249,10 @@ isNativeReasoning,
 			this.activeSession.thinkingLevel = val;
 			await workspaceClient.setSession(this.activeSession.id, this.activeSession);
 			this._updateAIInfoDisplay();
+			// Relay the thinking-level change to remote clients (mirrors switchConnection).
+			document.dispatchEvent(new CustomEvent("session-settings-changed", {
+				detail: { session: this.activeSession }
+			}));
 		});
 
 		buttonContainer.append(this.artifactsButton);
@@ -2513,6 +2517,9 @@ isNativeReasoning,
 
 		this._updateAIInfoDisplay();
 		this._dispatchContextUpdate("ai_connection_switched");
+		document.dispatchEvent(new CustomEvent("session-settings-changed", {
+			detail: { session: this.activeSession }
+		}));
 		if (this.sessionsManager?._broadcast) {
 			this.sessionsManager._broadcast('session_updated', {
 				sessionId: this.activeSession.id,

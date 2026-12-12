@@ -5,6 +5,7 @@
 import workspaceClient from "./workspace-client.mjs";
 import agentTools from "./agent/agent-tools.mjs";
 import { Agent } from "./agent/agent.mjs";
+import AIConnections from "./ai-connections.mjs";
 
 const REMOTE_WS_PATH = "/ws/remote";
 const STREAM_THROTTLE_MS = 100; // 10 updates/sec max
@@ -24,7 +25,69 @@ class RemoteService {
 		this._aiManager = aiManager;
 		this._setupStreamRelay();
 		this._setupTabWatch();
+		this._setupSettingsRelay();
+		this._setupAppConfigRelay();
 		this._connect();
+	}
+
+	/**
+	 * Relays workspace app-config changes (remote access settings) to all
+	 * remote clients. Listens for the "app-config-changed" event dispatched
+	 * by the primary UI when workspace settings are saved.
+	 */
+	_setupAppConfigRelay() {
+		document.addEventListener("app-config-changed", (e) => {
+			const detail = e.detail || {};
+			this._send({
+				type: "app_config_update",
+				allowedOrigins: detail.allowedOrigins || [],
+				enableRemoteClient: detail.enableRemoteClient !== false,
+				enableSessionSettings: detail.enableSessionSettings !== false,
+				allowRemotePrompts: detail.allowRemotePrompts !== false
+			});
+		});
+	}
+
+	/**
+	 * Fetches the current remote access config from the workspace app config
+	 * and returns it as a plain object.
+	 */
+	async _getRemoteConfig() {
+		try {
+			const config = await workspaceClient.getAppConfig();
+			return {
+				allowedOrigins: config.allowedOrigins || [],
+				enableRemoteClient: config.enableRemoteClient !== false,
+				enableSessionSettings: config.enableSessionSettings !== false,
+				allowRemotePrompts: config.allowRemotePrompts !== false
+			};
+		} catch (e) {
+			console.warn("[RemoteService] Failed to fetch remote config:", e);
+			return {
+				allowedOrigins: [],
+				enableRemoteClient: true,
+				enableSessionSettings: true,
+				allowRemotePrompts: true
+			};
+		}
+	}
+
+	/**
+	 * Relays session settings changes from the primary UI to all remote clients.
+	 * Listens for the "session-settings-changed" event dispatched by
+	 * SessionArtifactsPanel when a user toggles a setting in the primary window.
+	 */
+	_setupSettingsRelay() {
+		document.addEventListener("session-settings-changed", (e) => {
+			const session = e.detail?.session;
+			if (!session) return;
+			this._send({
+				type: "session_settings_response",
+				sessionId: session.id,
+				session,
+				connections: this._getConnectionsList()
+			});
+		});
 	}
 
 	_setupTabWatch() {
@@ -46,6 +109,14 @@ class RemoteService {
 		}
 	}
 
+	_getConnectionsList() {
+		try {
+			return AIConnections.getConnections().map(c => ({ id: c.id, name: c.name }));
+		} catch {
+			return [];
+		}
+	}
+
 	async _pushSessionUpdate() {
 		try {
 			const am = this._aiManager;
@@ -55,11 +126,19 @@ class RemoteService {
 				name: s.name || "Untitled",
 				createdAt: s.createdAt,
 				lastModified: s.lastModified,
-				agentMode: s.agentMode || false
+				agentMode: s.agentMode || false,
+				planningMode: s.planningMode ?? true,
+				forgivenessMode: s.forgivenessMode ?? false,
+				openEditsForReview: s.openEditsForReview ?? false,
+				allowRunCommand: s.allowRunCommand ?? true,
+				sandboxCommands: s.sandboxCommands ?? true,
+				allowSubAgents: s.allowSubAgents ?? true,
+				thinkingLevel: s.thinkingLevel || "auto",
+				connectionId: s.connectionId || ""
 			}));
 			const activeSessionId = am?.sessionTabBar?.activeTab?.config?.id || null;
 			const openSessionIds = (am?.sessionTabBar?.tabs || []).map(t => t.config.id).filter(Boolean);
-			this._send({ type: "sessions_response", sessions: list, activeSessionId, openSessionIds });
+			this._send({ type: "sessions_response", sessions: list, activeSessionId, openSessionIds, connections: this._getConnectionsList() });
 		} catch (e) {
 			console.warn("[RemoteService] Failed to push session update:", e);
 		}
@@ -139,9 +218,105 @@ class RemoteService {
 			case "cmd_create_session":
 				this._handleCreateSession();
 				break;
+			case "cmd_set_session_settings":
+				this._handleSetSessionSettings(msg);
+				break;
+			case "cmd_get_artifact":
+				this._handleGetArtifact(msg);
+				break;
+			case "cmd_get_app_config":
+				this._handleGetAppConfig();
+				break;
 			default:
 				console.warn("[RemoteService] Unknown command:", msg.type);
 		}
+	}
+
+	async _handleSetSessionSettings(msg) {
+		const { sessionId, flags } = msg;
+		if (!sessionId || !flags) return;
+		try {
+			const session = await workspaceClient.getSession(sessionId);
+			if (!session) {
+				this._send({ type: "error", sessionId, message: "Session not found" });
+				return;
+			}
+			// Merge the provided flags onto the session.
+			for (const key of Object.keys(flags)) {
+				session[key] = flags[key];
+			}
+			await workspaceClient.setSession(sessionId, session);
+			// Refresh the primary UI settings panel if open. Pass notify: false
+			// so the panel does NOT dispatch "session-settings-changed" (which
+			// the relay listener would turn into a duplicate response). We send
+			// the single authoritative response directly here.
+			document.querySelectorAll(".plan-tasks-view").forEach(view => {
+				if (typeof view.update === "function") view.update(session, { notify: false });
+			});
+			// If the changed session is the active one, update the in-memory
+			// activeSession object AND refresh the primary's dropdowns.
+			const am = this._aiManager;
+			if (am && am.activeSession && am.activeSession.id === sessionId) {
+				Object.assign(am.activeSession, flags);
+				am._updateAIInfoDisplay();
+			}
+			this._send({ type: "session_settings_response", sessionId, session, connections: this._getConnectionsList() });
+		} catch (e) {
+			console.error("[RemoteService] set_session_settings failed:", e);
+			this._send({ type: "error", sessionId, message: "Failed to set session settings" });
+		}
+	}
+
+	async _handleGetArtifact(msg) {
+		const { path } = msg;
+		if (!path) return;
+		try {
+			const resp = await fetch(`/files?path=${encodeURIComponent(path)}`);
+			if (!resp.ok) {
+				this._send({ type: "error", path, message: `Failed to read artifact (${resp.status})` });
+				return;
+			}
+			const json = await resp.json();
+			const data = json.data;
+			if (typeof data !== "string") {
+				this._send({ type: "error", path, message: "Artifact is not a readable file" });
+				return;
+			}
+			const type = this._artifactType(path);
+			// Images are passed through as raw base64 (the panel builds a data URI);
+			// everything else is decoded to text.
+			let content = data;
+			if (type !== "image") {
+				try {
+					content = decodeURIComponent(escape(atob(data)));
+				} catch (_) {
+					content = atob(data);
+				}
+			}
+			this._send({ type: "artifact_response", path, content, type });
+		} catch (e) {
+			console.error("[RemoteService] get_artifact failed:", e);
+			this._send({ type: "error", path, message: "Failed to read artifact" });
+		}
+	}
+
+	async _handleGetAppConfig() {
+		const config = await this._getRemoteConfig();
+		this._send({ type: "app_config_response", ...config });
+	}
+
+	_artifactType(path) {
+		const ext = (path.split(".").pop() || "").toLowerCase();
+		const map = {
+			js: "code", mjs: "code", cjs: "code", ts: "code", jsx: "code", tsx: "code",
+			go: "code", py: "code", rb: "code", rs: "code", java: "code", c: "code",
+			cpp: "code", h: "code", cs: "code", php: "code", sh: "code", bash: "code",
+			json: "code", yaml: "code", yml: "code", toml: "code", xml: "code",
+			sql: "code", css: "code", scss: "code", html: "html", htm: "html",
+			md: "markdown", markdown: "markdown",
+			png: "image", jpg: "image", jpeg: "image", gif: "image", svg: "image", webp: "image",
+		};
+		return map[ext] || "code";
 	}
 
 	async _handleSendPrompt(msg) {
@@ -191,20 +366,28 @@ class RemoteService {
 		try {
 			const am = this._aiManager;
 			const sessions = await workspaceClient.getSessions();
-			// Return a lightweight list
+			// Return a lightweight list with all settings flags
 			const list = sessions.map(s => ({
 				id: s.id,
 				name: s.name || "Untitled",
 				createdAt: s.createdAt,
 				lastModified: s.lastModified,
-				agentMode: s.agentMode || false
+				agentMode: s.agentMode || false,
+				planningMode: s.planningMode ?? true,
+				forgivenessMode: s.forgivenessMode ?? false,
+				openEditsForReview: s.openEditsForReview ?? false,
+				allowRunCommand: s.allowRunCommand ?? true,
+				sandboxCommands: s.sandboxCommands ?? true,
+				allowSubAgents: s.allowSubAgents ?? true,
+				thinkingLevel: s.thinkingLevel || "auto",
+				connectionId: s.connectionId || ""
 			}));
 			// Report the currently active session so a newly-connected remote
 			// client can auto-resume where the editor left off.
 			const activeSessionId = am?.sessionTabBar?.activeTab?.config?.id || null;
 			// Report all open session IDs so the remote can group them at the top
 			const openSessionIds = (am?.sessionTabBar?.tabs || []).map(t => t.config.id).filter(Boolean);
-			this._send({ type: "sessions_response", sessions: list, activeSessionId, openSessionIds });
+			this._send({ type: "sessions_response", sessions: list, activeSessionId, openSessionIds, connections: this._getConnectionsList() });
 		} catch (e) {
 			this._send({ type: "error", message: "Failed to list sessions" });
 		}

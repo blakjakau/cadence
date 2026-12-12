@@ -3,6 +3,9 @@
 // Provides session list, chat view, prompt input, and real-time stream display.
 
 import { Button, Block, Inline, Icon, Menu, MenuItem } from './elements.mjs';
+import './elements/remote-session-settings.mjs';
+import './elements/artifact-preview-panel.mjs';
+import { ArtifactCache } from './elements/artifact-cache.mjs';
 
 const md = window.markdownit({ html: true, linkify: true, breaks: true });
 
@@ -27,7 +30,14 @@ class RemoteClient {
 		this._reconnectTimer = null;
 		this._reconnectAttempts = 0;
 		this._maxReconnectAttempts = 15;
+		this._connections = [];
 		this.autoScroll = true;
+		this._remoteConfig = {
+			allowedOrigins: [],
+			enableRemoteClient: true,
+			enableSessionSettings: true,
+			allowRemotePrompts: true
+		};
 
 		// DOM refs
 		this.elStatus = document.getElementById("connection-status");
@@ -70,6 +80,25 @@ class RemoteClient {
 		});
 		document.body.append(this.elRateMenu);
 		this._buildRateMenu();
+
+		// Session settings fly-out (gear) — separate from the update-rate menu.
+		this.elBtnSessionSettings = new Button("");
+		this.elBtnSessionSettings.icon = "tune";
+		this.elBtnSessionSettings.className = "header-btn";
+		this.elBtnSessionSettings.title = "Session settings";
+		this.elBtnSessionSettings.addEventListener("click", () => this._toggleSessionSettings());
+		document.querySelector(".header-right").prepend(this.elBtnSessionSettings);
+
+		this._sessionSettings = document.createElement("remote-session-settings");
+		this._sessionSettings.addEventListener("change", (e) => {
+			if (e.detail && e.detail.flags) this._sendSessionSettings(e.detail.flags);
+		});
+		document.body.append(this._sessionSettings);
+
+		// Artifact preview fly-out.
+		this._artifactPanel = document.createElement("artifact-preview-panel");
+		this._artifactPanel.cache = new ArtifactCache();
+		document.body.append(this._artifactPanel);
 
 		const inputRow = document.querySelector(".input-row");
 		this.elBtnStop = new Button();
@@ -122,6 +151,7 @@ class RemoteClient {
 			this._setStatus("connected");
 			ws.send(JSON.stringify({ type: "connect", role: "client", instanceId: this.instanceId }));
 			ws.send(JSON.stringify({ type: "set_rate", rate: RemoteClient._rateToInt(this.updateRate) }));
+			ws.send(JSON.stringify({ type: "cmd_get_app_config" }));
 			// After a reconnect, refresh the active session so any turns that
 			// completed while we were offline are shown. The session_data
 			// response re-renders the active session.
@@ -251,6 +281,7 @@ class RemoteClient {
 			case "sessions":
 			case "sessions_response":
 				this.sessions = msg.sessions || [];
+				if (msg.connections) this._connections = msg.connections;
 				this._openSessionIds = new Set(msg.openSessionIds || []);
 				this._renderSessionList();
 				if (this._pendingNewSession) {
@@ -285,7 +316,138 @@ class RemoteClient {
 			case "error":
 				this._handleError(msg);
 				break;
+			case "session_settings_response":
+				this._handleSessionSettingsResponse(msg);
+				break;
+			case "artifact_response":
+				this._handleArtifactResponse(msg);
+				break;
+			case "app_config_update":
+			case "app_config_response":
+				this._handleAppConfig(msg);
+				break;
+			case "remote_disabled":
+				this._handleRemoteDisabled();
+				break;
 		}
+	}
+
+	_handleAppConfig(msg) {
+		this._remoteConfig = {
+			allowedOrigins: msg.allowedOrigins || [],
+			enableRemoteClient: msg.enableRemoteClient !== false,
+			enableSessionSettings: msg.enableSessionSettings !== false,
+			allowRemotePrompts: msg.allowRemotePrompts !== false
+		};
+		this._applyRemoteConfig();
+	}
+
+	_applyRemoteConfig() {
+		const cfg = this._remoteConfig;
+
+		// Toggle session settings button visibility; close panel if disabled
+		if (this.elBtnSessionSettings) {
+			this.elBtnSessionSettings.classList.toggle("hidden", !cfg.enableSessionSettings);
+		}
+		if (!cfg.enableSessionSettings && this._sessionSettings?.classList.contains("open")) {
+			this._sessionSettings.hide();
+		}
+
+		// Toggle prompt input visibility
+		const inputArea = document.getElementById("input-area");
+		if (inputArea) {
+			inputArea.classList.toggle("hidden", !cfg.allowRemotePrompts);
+		}
+
+		// If remote client is disabled, show a disabled state
+		const chatArea = document.getElementById("chat-area");
+		const sessionsPanel = document.getElementById("sessions-panel");
+		if (!cfg.enableRemoteClient) {
+			if (chatArea && !chatArea.querySelector(".remote-disabled")) {
+				const notice = document.createElement("div");
+				notice.className = "remote-disabled";
+				notice.innerHTML = '<span class="material-icons">lock</span><p>Remote access has been disabled by the workspace owner.</p>';
+				chatArea.prepend(notice);
+			}
+			if (sessionsPanel) sessionsPanel.classList.add("hidden");
+		} else {
+			const existing = document.querySelector(".remote-disabled");
+			if (existing) existing.remove();
+			if (sessionsPanel) sessionsPanel.classList.remove("hidden");
+		}
+
+		// Update the session settings panel with allowed origins
+		if (this._sessionSettings) {
+			this._sessionSettings.allowedOrigins = cfg.allowedOrigins;
+		}
+	}
+
+	/**
+	 * Handles the "remote_disabled" message from the relay, indicating that
+	 * remote access has been disabled while this client was connected.
+	 * Updates the UI to show a disabled state; the WS will be closed by the server.
+	 */
+	_handleRemoteDisabled() {
+		if (!this._remoteConfig) this._remoteConfig = {};
+		this._remoteConfig.enableRemoteClient = false;
+		this._applyRemoteConfig();
+	}
+
+	// --- Session settings ---
+
+	_toggleSessionSettings() {
+		const s = this._sessionSettings;
+		if (s.classList.contains("open")) {
+			s.hide();
+		} else {
+			// Load current flags from the active session before showing.
+			const session = this.sessions.find(x => x.id === this.activeSessionId) || {};
+			s.session = { ...session };
+			s.connections = this._connections;
+			s.show();
+		}
+	}
+
+	_sendSessionSettings(flags) {
+		if (!this.activeSessionId) return;
+		this._send({
+			type: "set_session_settings",
+			sessionId: this.activeSessionId,
+			flags,
+		});
+	}
+
+	_handleSessionSettingsResponse(msg) {
+		if (msg.connections) this._connections = msg.connections;
+		if (msg.sessionId && msg.session) {
+			const idx = this.sessions.findIndex(s => s.id === msg.sessionId);
+			if (idx !== -1) this.sessions[idx] = { ...this.sessions[idx], ...msg.session };
+			// Only update the visible panel if this is the active session on remote.
+			if (msg.sessionId === this.activeSessionId) {
+				this._sessionSettings.session = { ...this._sessionSettings.session, ...msg.session };
+				this._sessionSettings.connections = this._connections;
+			}
+		}
+	}
+
+	// --- Artifact preview ---
+
+	openArtifact(path) {
+		if (!path) return;
+		// If already cached, render immediately; otherwise request from primary.
+		const cached = this._artifactPanel.cache.list().find(i => i.path === path);
+		if (cached) {
+			this._artifactPanel.show();
+			this._artifactPanel.render({ path, content: cached.content, type: cached.type });
+		} else {
+			this._send({ type: "get_artifact", path });
+		}
+	}
+
+	_handleArtifactResponse(msg) {
+		if (!msg.path) return;
+		this._artifactPanel.show();
+		this._artifactPanel.render({ path: msg.path, content: msg.content, type: msg.type });
 	}
 
 	_requestSessions() {
@@ -1244,6 +1406,21 @@ class RemoteClient {
 		badge.textContent = status === "invoked" ? "INVOKED" : status.toUpperCase();
 
 		card.append(icon, body, badge);
+
+		// Preview button for file-producing tools.
+		const filePath = args?.path || args?.filePath || args?.filepath || args?.file || args?.targetPath || args?.target_file;
+		if (filePath && ["read_file", "create_file", "edit_file", "write_file", "find_file", "read_file_outline"].includes(name)) {
+			const previewBtn = new Button("");
+			previewBtn.icon = "visibility";
+			previewBtn.className = "tool-card-preview";
+			previewBtn.title = "Preview artifact";
+			previewBtn.addEventListener("click", (e) => {
+				e.stopPropagation();
+				this.openArtifact(filePath);
+			});
+			card.append(previewBtn);
+		}
+
 		return card;
 	}
 

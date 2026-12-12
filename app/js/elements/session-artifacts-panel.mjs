@@ -290,7 +290,7 @@ export class SessionArtifactsPanel extends Block {
             localStorage.setItem("aiAgentMode", checked);
             if (session) {
                 session.agentMode = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
             const mainCheck = document.querySelector("#agent-mode-checkbox");
             if (mainCheck) mainCheck.checked = checked;
@@ -304,7 +304,7 @@ export class SessionArtifactsPanel extends Block {
             localStorage.setItem("aiPlanningMode", checked);
             if (session) {
                 session.planningMode = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
             const mainCheck = document.querySelector("#planning-mode-checkbox");
             if (mainCheck) mainCheck.checked = checked;
@@ -318,7 +318,7 @@ export class SessionArtifactsPanel extends Block {
             localStorage.setItem("aiForgivenessMode", checked);
             if (session) {
                 session.forgivenessMode = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
             this._updateOpenEditsReviewState(checked, session?.openEditsForReview);
             if (window.ui) {
@@ -339,7 +339,7 @@ export class SessionArtifactsPanel extends Block {
             window.ui.aiManager.openEditsForReview = checked;
             if (session) {
                 session.openEditsForReview = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -348,7 +348,7 @@ export class SessionArtifactsPanel extends Block {
             const session = this._getTargetSession();
             if (session) {
                 session.formatOnAgentSave = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -357,7 +357,7 @@ export class SessionArtifactsPanel extends Block {
             const session = this._getTargetSession();
             if (session) {
                 session.allowSubAgents = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -368,7 +368,7 @@ export class SessionArtifactsPanel extends Block {
             localStorage.setItem("aiAllowRunCommand", checked);
             if (session) {
                 session.allowRunCommand = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -379,7 +379,7 @@ export class SessionArtifactsPanel extends Block {
                 // Tri-state: false = explicitly off; true = explicitly on;
                 // (unset = inherits the global defaultSandboxCommands default).
                 session.sandboxCommands = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -390,7 +390,7 @@ export class SessionArtifactsPanel extends Block {
                 // Tri-state: false = explicitly off (air-gapped); true = explicitly on;
                 // (unset = inherits the global defaultSandboxNet default).
                 session.sandboxNet = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -399,7 +399,7 @@ export class SessionArtifactsPanel extends Block {
             const session = this._getTargetSession();
             if (session) {
                 session.autoMilestones = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -408,7 +408,7 @@ export class SessionArtifactsPanel extends Block {
             const session = this._getTargetSession();
             if (session) {
                 session.autoRollbackOnFailures = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -420,7 +420,7 @@ export class SessionArtifactsPanel extends Block {
                 // true  = explicitly on;
                 // (null = not set yet; set by UI toggle here to an explicit value).
                 session.enableModelLeadPruning = checked;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -432,7 +432,7 @@ export class SessionArtifactsPanel extends Block {
             const session = this._getTargetSession();
             if (session) {
                 session.autoRollbackFailureThreshold = val;
-                await workspaceClient.setSession(session.id, session);
+                await this._persistSession(session);
             }
         });
 
@@ -850,9 +850,10 @@ export class SessionArtifactsPanel extends Block {
         };
     }
 
-    async update(sourceSession = null) {
+    async update(sourceSession = null, { notify = true } = {}) {
         if (this.isUpdating) return;
         this.isUpdating = true;
+        this._notifyOnUpdate = notify;
 
         try {
             this.sourceSession = sourceSession || ui.aiManager.activeSession;
@@ -1388,11 +1389,32 @@ export class SessionArtifactsPanel extends Block {
                 this.backupsList.appendChild(row);
             });
         }
+
+        // Notify other systems (e.g. remote-service) that settings changed
+        if (this._notifyOnUpdate) {
+            this.dispatchEvent(new CustomEvent("session-settings-changed", {
+                detail: { session: this.sourceSession },
+                bubbles: true
+            }));
+        }
     } catch (err) {
         console.error("Failed to update SessionArtifactsPanel:", err);
     } finally {
         this.isUpdating = false;
     }
+    }
+
+    /**
+     * Persists a session and notifies other systems (e.g. remote-service)
+     * that settings changed, so they can relay the update to remote clients.
+     * @param {object} session - The session object to persist.
+     */
+    async _persistSession(session) {
+        await workspaceClient.setSession(session.id, session);
+        this.dispatchEvent(new CustomEvent("session-settings-changed", {
+            detail: { session },
+            bubbles: true
+        }));
     }
 
     /**

@@ -307,6 +307,172 @@ ui-icon {
 	transform: translateY(-1px);
 }
 
+/* Session Settings fly-out aside */
+remote-session-settings {
+	position: fixed;
+	top: 0;
+	left: 0;
+	width: min(360px, 85vw);
+	height: 100%;
+	background: var(--bg-secondary);
+	border-right: 1px solid var(--border-primary);
+	box-shadow: 4px 0 24px rgba(0, 0, 0, 0.35);
+	display: flex;
+	flex-direction: column;
+	transform: translateX(-100%);
+	transition: transform 0.25s ease;
+	z-index: 1000;
+	overflow: hidden;
+}
+
+remote-session-settings.open {
+	transform: translateX(0);
+}
+
+.rs-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 10px 12px;
+	background: var(--bg-tertiary);
+	border-bottom: 1px solid var(--border-primary);
+	flex-shrink: 0;
+}
+
+.rs-title {
+	font-weight: 600;
+	font-size: 13px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--text-secondary);
+}
+
+.rs-body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 12px;
+}
+
+.rs-group {
+	margin-bottom: 16px;
+}
+
+.rs-toggle-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 0;
+	border-bottom: 1px solid var(--border-secondary);
+	cursor: pointer;
+}
+
+.rs-toggle-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.rs-toggle-name {
+	font-size: 13px;
+	color: var(--text-primary);
+}
+
+.rs-toggle-desc {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+.rs-toggle-input {
+	width: 36px;
+	height: 20px;
+	accent-color: var(--theme, #6366f1);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.rs-select-label {
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--text-muted);
+	margin-bottom: 6px;
+}
+
+.rs-select {
+	width: 100%;
+	padding: 8px 10px;
+	background: var(--bg-tertiary);
+	color: var(--text-primary);
+	border: 1px solid var(--border-primary);
+	border-radius: var(--borderRadius);
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.rs-roots {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.rs-root-item {
+	padding: 6px 0;
+	font-family: var(--font-mono, monospace);
+	font-size: 12px;
+	color: var(--text-secondary);
+	border-bottom: 1px solid var(--border-secondary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.rs-root-empty {
+	padding: 6px 0;
+	color: var(--text-muted);
+	font-size: 12px;
+	font-style: italic;
+}
+
+.rs-origins {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+/* Remote access disabled notice */
+.remote-disabled {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 48px 24px;
+	color: var(--text-muted);
+	text-align: center;
+}
+
+.remote-disabled .material-icons {
+	font-size: 48px;
+	opacity: 0.4;
+}
+
+.remote-disabled p {
+	margin: 0;
+	font-size: 14px;
+}
+
+/* Tool card preview button */
+.tool-card-preview {
+	margin-left: auto;
+	opacity: 0.6;
+}
+
+.tool-card-preview:hover {
+	opacity: 1;
+}
+
 .chat-messages {
 	flex: 1;
 	overflow-y: auto;
