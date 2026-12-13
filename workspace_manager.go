@@ -162,16 +162,27 @@ var defaultAllowedOrigins = []string{
 }
 
 // refreshAllowedOrigins updates the remoteAllowedOrigins slice from the
-// current appConfig. If appConfig.AllowedOrigins is empty, it falls back to
-// the hardcoded defaults. This only affects the /remote endpoint.
+// current appConfig. The hardcoded defaults (localhost) are always included;
+// user-configured origins extend the list. This only affects the /remote endpoint.
 func refreshAllowedOrigins() {
 	// configMutex.Lock()
 	// defer configMutex.Unlock()
-	if len(appConfig.AllowedOrigins) > 0 {
-		remoteAllowedOrigins = appConfig.AllowedOrigins
-	} else {
-		remoteAllowedOrigins = defaultAllowedOrigins
+	origins := make([]string, 0, len(defaultAllowedOrigins)+len(appConfig.AllowedOrigins))
+	origins = append(origins, defaultAllowedOrigins...)
+	for _, o := range appConfig.AllowedOrigins {
+		// Avoid duplicates
+		found := false
+		for _, d := range defaultAllowedOrigins {
+			if d == o {
+				found = true
+				break
+			}
+		}
+		if !found {
+			origins = append(origins, o)
+		}
 	}
+	remoteAllowedOrigins = origins
 }
 
 func saveAppConfigToDisk() {

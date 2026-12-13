@@ -126,7 +126,7 @@ class ArtifactPreviewPanel extends HTMLElement {
 			const div = document.createElement("div");
 			div.className = "ap-markdown";
 			if (window.markdownit) {
-				div.innerHTML = window.markdownit({ html: true, linkify: true, breaks: true }).render(content);
+				div.innerHTML = window.markdownit({ html: true, linkify: true }).render(content);
 			} else {
 				div.textContent = content;
 			}
@@ -177,7 +177,14 @@ class ArtifactPreviewPanel extends HTMLElement {
 			const name = document.createElement("span");
 			name.className = "ap-history-name";
 			name.textContent = item.path.split("/").pop() || item.path;
-			li.append(icon, name);
+			const del = new Icon("delete");
+			del.className = "ap-history-delete";
+			del.addEventListener("click", (e) => {
+				e.stopPropagation();
+				this._cache.remove(item.path);
+				this._renderHistory();
+			});
+			li.append(icon, name, del);
 			li.addEventListener("click", () => {
 				// Re-render from cache (content is cached).
 				this.render({ path: item.path, content: item.content, type: item.type });

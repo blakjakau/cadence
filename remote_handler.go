@@ -254,7 +254,7 @@ func handleClientCommand(rc *remoteClientConn, msg map[string]interface{}) {
 		// 0 = realtime. Values are clamped to [0, 100].
 		rc.setRate(toInt(msg["rate"]))
 
-	case "list_sessions", "open_session", "send_prompt", "stop", "get_session", "respond_approval", "create_session", "set_session_settings", "get_artifact":
+	case "list_sessions", "open_session", "send_prompt", "stop", "get_session", "respond_approval", "create_session", "set_session_settings", "get_artifact", "respond_plan", "archive_session", "get_app_config":
 		// Rewrite type with cmd_ prefix and forward to all primaries.
 		cmd := make(map[string]interface{}, len(msg))
 		for k, v := range msg {

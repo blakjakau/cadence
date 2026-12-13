@@ -151,20 +151,63 @@ ui-icon {
 
 /* Sessions panel */
 #sessions-panel {
-	width: 280px;
 	background: var(--bg-secondary);
-	border-right: 1px solid var(--border-primary);
+	border-left: 1px solid var(--border-primary);
 	display: flex;
 	flex-direction: column;
 	flex-shrink: 0;
-	position:absolute;
-	top:0px;
-	bottom:0px;
-	z-index:1;
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 300px;
+	max-width: 90vw;
+	z-index: 2;
+	transform: translateX(100%);
+	transition: transform 0.25s ease;
+	box-shadow: -4px 0 24px rgba(0, 0, 0, 0.35);
 }
 
-#sessions-panel.hidden {
-	display: none;
+#sessions-panel.open {
+	transform: translateX(0);
+}
+
+/* Blanking overlay behind open sidebars; click to dismiss */
+.sidebar-backdrop {
+	position: fixed;
+	inset: 0;
+	background: rgba(0, 0, 0, 0.45);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.2s ease;
+	z-index: 1;
+}
+
+.sidebar-backdrop.visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Artifact preview panel — slides in from right */
+artifact-preview-panel.artifact-panel {
+	position: fixed;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 90vw;
+	max-width: 90vw;
+	background: var(--bg-secondary);
+	border-left: 1px solid var(--border-primary);
+	z-index: 3;
+	transform: translateX(100%);
+	transition: transform 0.25s ease;
+	box-shadow: -4px 0 24px rgba(0, 0, 0, 0.35);
+	display: flex;
+	flex-direction: column;
+}
+
+artifact-preview-panel.artifact-panel.open {
+	transform: translateX(0);
 }
 
 .panel-header-actions {
@@ -215,6 +258,29 @@ ui-icon {
 
 .session-item.active .material-icons {
 	color: rgba(255, 255, 255, 0.8);
+}
+
+.session-archive-btn {
+	font-size: 16px !important;
+	color: var(--text-muted) !important;
+	opacity: 0.5;
+	flex-shrink: 0;
+	padding: 2px;
+	border-radius: 4px;
+	transition: opacity 0.15s, color 0.15s;
+}
+
+.session-archive-btn:hover {
+	opacity: 1;
+	color: var(--text) !important;
+}
+
+.session-item.active .session-archive-btn {
+	color: rgba(255, 255, 255, 0.6) !important;
+}
+
+.session-item.active .session-archive-btn:hover {
+	color: #fff !important;
 }
 
 .session-info {
@@ -461,6 +527,38 @@ remote-session-settings.open {
 .remote-disabled p {
 	margin: 0;
 	font-size: 14px;
+}
+
+/* Full "remote access disabled" view that replaces the main content area */
+.remote-unavailable {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 16px;
+	width: 100%;
+	height: 100%;
+	color: var(--text-muted);
+	text-align: center;
+	padding: 24px;
+}
+
+.remote-unavailable .material-icons {
+	font-size: 56px;
+	opacity: 0.4;
+}
+
+.remote-unavailable h2 {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.remote-unavailable p {
+	margin: 0;
+	font-size: 14px;
+	max-width: 320px;
 }
 
 /* Tool card preview button */
@@ -998,6 +1096,182 @@ body.darkmode .message.error .message-content {
 .tool-card.status-failed .tool-card-badge {
 	background: rgba(220, 80, 80, 0.15);
 	color: #f88;
+}
+
+/* Plan card */
+.plan-card {
+	display: block;
+	padding: 12px 16px;
+}
+
+.plan-card-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 10px;
+}
+
+.plan-card-icon {
+	font-size: 16px;
+	color: var(--theme);
+}
+
+.plan-card-label {
+	font-weight: 600;
+	font-size: 13px;
+	color: var(--text-primary);
+}
+
+.plan-card-badge {
+	margin-left: auto;
+	font-size: 9px;
+	font-weight: 600;
+	letter-spacing: 0.5px;
+	padding: 2px 8px;
+	border-radius: 3px;
+	text-transform: uppercase;
+}
+
+.plan-card-badge.badge-pending {
+	background: rgba(255, 170, 50, 0.15);
+	color: #fa4;
+}
+
+.plan-card-badge.badge-accepted {
+	background: rgba(100, 200, 100, 0.15);
+	color: #6c6;
+}
+
+.plan-card-badge.badge-rejected {
+	background: rgba(220, 80, 80, 0.15);
+	color: #f88;
+}
+
+.plan-card-body {
+	margin-bottom: 8px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--text-secondary);
+}
+
+.plan-card-body h1, .plan-card-body h2, .plan-card-body h3 {
+	font-size: 13px;
+	margin: 8px 0 4px;
+	color: var(--text-primary);
+}
+
+.plan-card-body p {
+	margin: 4px 0;
+}
+
+.plan-card-body code {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	background: rgba(255, 255, 255, 0.06);
+	padding: 1px 4px;
+	border-radius: 3px;
+}
+
+.plan-card-body pre {
+	background: var(--bg-tertiary);
+	border: 1px solid var(--border-secondary);
+	border-radius: 4px;
+	padding: 8px;
+	overflow-x: auto;
+}
+
+.plan-card-body ul, .plan-card-body ol {
+	margin: 4px 0;
+	padding-left: 16px;
+}
+
+.plan-card-tasks {
+	font-size: 12px;
+	line-height: 1.6;
+	color: var(--text-secondary);
+	border-top: 1px solid var(--border-secondary);
+	padding-top: 8px;
+	margin-top: 4px;
+}
+
+.plan-card-tasks input[type="checkbox"] {
+	margin-right: 6px;
+}
+
+.plan-card-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border-secondary);
+}
+
+.plan-accept-btn {
+	background: rgba(100, 200, 100, 0.15);
+	border: 1px solid rgba(100, 200, 100, 0.3);
+	color: #6c6;
+}
+
+.plan-accept-btn:hover {
+	background: rgba(100, 200, 100, 0.25);
+}
+
+.plan-reject-btn {
+	background: rgba(220, 80, 80, 0.15);
+	border: 1px solid rgba(220, 80, 80, 0.3);
+	color: #f88;
+}
+
+.plan-reject-btn:hover {
+	background: rgba(220, 80, 80, 0.25);
+}
+
+.plan-view-btn {
+	margin-left: auto;
+	font-size: 11px;
+	padding: 3px 8px;
+	background: transparent;
+	border: 1px solid var(--border-secondary);
+	color: var(--text-secondary);
+}
+
+.plan-view-btn:hover {
+	background: var(--bg-hover);
+	color: var(--text-primary);
+}
+
+.plan-card-feedback {
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border-secondary);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.plan-feedback-input {
+	width: 100%;
+	min-height: 60px;
+	padding: 8px;
+	resize: vertical;
+	background: var(--bg-body);
+	color: var(--text-primary);
+	border: 1px solid var(--border-secondary);
+	border-radius: var(--radius);
+	font-family: inherit;
+	font-size: 12px;
+	box-sizing: border-box;
+}
+
+.plan-feedback-input:focus {
+	outline: none;
+	border-color: var(--theme);
+}
+
+.plan-card-feedback .plan-card-actions {
+	margin-top: 0;
+	padding-top: 0;
+	border-top: none;
 }
 
 /* Thinking indicator */

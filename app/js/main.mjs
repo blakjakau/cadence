@@ -1831,10 +1831,8 @@ const renderEditorSettingsView = (panelContent) => {
 		rForm.append(itemContainer);
 	}
 
-	const rSaveBtn = new Button("Save Remote Settings");
-	rSaveBtn.icon = "save";
-	rSaveBtn.classList.add("theme-button");
-	rSaveBtn.on("click", () => {
+	// Save dynamically on change (checkbox toggle / textarea blur).
+	rForm.addEventListener("change", () => {
 		const vals = {};
 		for (const item of remoteSchema) {
 			const el = rForm.querySelector(`[name="${item.id}"]`);
@@ -1844,7 +1842,6 @@ const renderEditorSettingsView = (panelContent) => {
 		}
 		panelContent.dispatch("remote-settings-saved", vals);
 	});
-	rForm.append(rSaveBtn);
 
 	rContent.append(rForm);
 	remoteAccordion.append(rHeader, rContent);
@@ -4465,6 +4462,13 @@ setTimeout(async () => {
 		app.keyboardHandler = stored?.keyboardHandler || "ace/keyboard/sublime"
 
 		app.systemPromptConfig = stored?.systemPromptConfig || {} // NEW
+
+		// Remote access settings
+		app.enableRemoteClient = stored?.enableRemoteClient !== false
+		app.allowedOrigins = stored?.allowedOrigins || []
+		app.enableSessionSettings = stored?.enableSessionSettings !== false
+		app.allowRemotePrompts = stored?.allowRemotePrompts !== false
+
 		// Apply any stored editor settings immediately after loading them.
 		execCommandEditorOptions()
 

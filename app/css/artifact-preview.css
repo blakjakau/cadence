@@ -148,6 +148,18 @@ artifact-preview-panel.open {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	flex: 1;
+}
+
+.ap-history-delete {
+	font-size: 14px !important;
+	color: var(--text-muted);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.ap-history-delete:hover {
+	color: var(--danger, #f44);
 }
 
 .ap-history-empty {

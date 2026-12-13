@@ -134,9 +134,12 @@
 			<div class="header-right"></div>
 		</header>
 
+		<!-- Blanking overlay: shades the main UI while a sidebar is open; click to dismiss -->
+		<div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
 		<main id="remote-main">
-			<!-- Sessions panel (toggled) -->
-			<aside id="sessions-panel" class="hidden">
+			<!-- Sessions panel (toggled, slides in from the right) -->
+			<aside id="sessions-panel">
 				<div class="panel-header">
 					<span>Sessions</span>
 					<div class="panel-header-actions"></div>

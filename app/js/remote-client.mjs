@@ -7,7 +7,7 @@ import './elements/remote-session-settings.mjs';
 import './elements/artifact-preview-panel.mjs';
 import { ArtifactCache } from './elements/artifact-cache.mjs';
 
-const md = window.markdownit({ html: true, linkify: true, breaks: true });
+const md = window.markdownit({ html: true, linkify: true });
 
 class RemoteClient {
 	constructor() {
@@ -95,10 +95,19 @@ class RemoteClient {
 		});
 		document.body.append(this._sessionSettings);
 
+		// Blanking backdrop behind open sidebars; click to dismiss.
+		this.elSidebarBackdrop = document.getElementById("sidebar-backdrop");
+		this.elSidebarBackdrop.addEventListener("click", () => this._dismissSidebars());
+
 		// Artifact preview fly-out.
 		this._artifactPanel = document.createElement("artifact-preview-panel");
 		this._artifactPanel.cache = new ArtifactCache();
 		document.body.append(this._artifactPanel);
+		// Hook show/hide to refresh the sidebar backdrop.
+		const origShow = this._artifactPanel.show.bind(this._artifactPanel);
+		const origHide = this._artifactPanel.hide.bind(this._artifactPanel);
+		this._artifactPanel.show = () => { origShow(); this._refreshBackdrop(); };
+		this._artifactPanel.hide = () => { origHide(); this._refreshBackdrop(); };
 
 		const inputRow = document.querySelector(".input-row");
 		this.elBtnStop = new Button();
@@ -151,7 +160,7 @@ class RemoteClient {
 			this._setStatus("connected");
 			ws.send(JSON.stringify({ type: "connect", role: "client", instanceId: this.instanceId }));
 			ws.send(JSON.stringify({ type: "set_rate", rate: RemoteClient._rateToInt(this.updateRate) }));
-			ws.send(JSON.stringify({ type: "cmd_get_app_config" }));
+			ws.send(JSON.stringify({ type: "get_app_config" }));
 			// After a reconnect, refresh the active session so any turns that
 			// completed while we were offline are shown. The session_data
 			// response re-renders the active session.
@@ -359,21 +368,28 @@ class RemoteClient {
 			inputArea.classList.toggle("hidden", !cfg.allowRemotePrompts);
 		}
 
-		// If remote client is disabled, show a disabled state
-		const chatArea = document.getElementById("chat-area");
-		const sessionsPanel = document.getElementById("sessions-panel");
+		// If remote client is disabled, show a full "unavailable" view.
+		// We keep references to the original children so we can restore them
+		// when remote access is re-enabled (they'd otherwise be detached).
+		const remoteMain = document.getElementById("remote-main");
 		if (!cfg.enableRemoteClient) {
-			if (chatArea && !chatArea.querySelector(".remote-disabled")) {
-				const notice = document.createElement("div");
-				notice.className = "remote-disabled";
-				notice.innerHTML = '<span class="material-icons">lock</span><p>Remote access has been disabled by the workspace owner.</p>';
-				chatArea.prepend(notice);
+			if (remoteMain && !this._unavailableView) {
+				// Preserve original children before detaching them
+				this._originalMainChildren = [...remoteMain.children];
+				const view = document.createElement("div");
+				view.id = "remote-unavailable";
+				view.className = "remote-unavailable";
+				view.innerHTML = `<span class="material-icons">lock</span>
+					<h2>Remote Access Disabled</h2>
+					<p>Remote access has been disabled by the workspace owner.</p>`;
+				this._unavailableView = view;
+				remoteMain.replaceChildren(view);
 			}
-			if (sessionsPanel) sessionsPanel.classList.add("hidden");
-		} else {
-			const existing = document.querySelector(".remote-disabled");
-			if (existing) existing.remove();
-			if (sessionsPanel) sessionsPanel.classList.remove("hidden");
+		} else if (this._unavailableView && remoteMain) {
+			// Restore the normal layout from the preserved references
+			remoteMain.replaceChildren(...(this._originalMainChildren || []));
+			this._unavailableView = null;
+			this._originalMainChildren = null;
 		}
 
 		// Update the session settings panel with allowed origins
@@ -399,13 +415,44 @@ class RemoteClient {
 		const s = this._sessionSettings;
 		if (s.classList.contains("open")) {
 			s.hide();
+			this._refreshBackdrop();
 		} else {
 			// Load current flags from the active session before showing.
 			const session = this.sessions.find(x => x.id === this.activeSessionId) || {};
 			s.session = { ...session };
 			s.connections = this._connections;
 			s.show();
+			this._refreshBackdrop();
 		}
+	}
+
+	// --- Sidebar / backdrop management ---
+
+	_anySidebarOpen() {
+		return this.elSessionsPanel?.classList.contains("open") ||
+			this._sessionSettings?.classList.contains("open") ||
+			this._artifactPanel?.classList.contains("open");
+	}
+
+	_refreshBackdrop() {
+		this.elSidebarBackdrop?.classList.toggle("visible", this._anySidebarOpen());
+	}
+
+	_dismissSidebars() {
+		if (this.elSessionsPanel?.classList.contains("open")) this._closeSessionsPanel();
+		if (this._sessionSettings?.classList.contains("open")) this._sessionSettings.hide();
+		if (this._artifactPanel?.classList.contains("open")) this._artifactPanel.hide();
+		this._refreshBackdrop();
+	}
+
+	_openSessionsPanel() {
+		this.elSessionsPanel.classList.add("open");
+		this._refreshBackdrop();
+	}
+
+	_closeSessionsPanel() {
+		this.elSessionsPanel.classList.remove("open");
+		this._refreshBackdrop();
 	}
 
 	_sendSessionSettings(flags) {
@@ -447,7 +494,7 @@ class RemoteClient {
 	_handleArtifactResponse(msg) {
 		if (!msg.path) return;
 		this._artifactPanel.show();
-		this._artifactPanel.render({ path: msg.path, content: msg.content, type: msg.type });
+		this._artifactPanel.render({ path: msg.path, content: msg.content, type: msg.artifactType });
 	}
 
 	_requestSessions() {
@@ -485,7 +532,8 @@ class RemoteClient {
 				command: m.command || null,
 				status: m.status || null,
 				output: m.output || null,
-				sandboxId: m.sandboxId || null
+				sandboxId: m.sandboxId || null,
+				planStatus: m.planStatus || null
 			}));
 		this.messages.set(sessionId, messages);
 
@@ -607,8 +655,8 @@ class RemoteClient {
 		// Update session list highlight
 		this._renderSessionList();
 
-		// Close sessions panel on mobile
-		this.elSessionsPanel.classList.add("hidden");
+		// Close sessions panel
+		this._closeSessionsPanel();
 
 		// Request session history (but do NOT send open_session â primary is already on it)
 		this._send({ type: "get_session", sessionId });
@@ -767,7 +815,7 @@ class RemoteClient {
 		const openSessions = sorted.filter(s => this._openSessionIds?.has(s.id));
 		const historicalSessions = sorted.filter(s => !this._openSessionIds?.has(s.id));
 
-		const renderItem = (session) => {
+		const renderItem = (session, isOpen) => {
 			const item = document.createElement("div");
 			item.className = "session-item" + (session.id === this.activeSessionId ? " active" : "");
 			item.dataset.sessionId = session.id;
@@ -791,12 +839,26 @@ class RemoteClient {
 
 			item.append(icon, info);
 			item.addEventListener("click", () => this._openSession(session.id));
+
+			// Archive button for open sessions
+			if (isOpen) {
+				const archiveBtn = document.createElement("span");
+				archiveBtn.className = "material-icons session-archive-btn";
+				archiveBtn.textContent = "archive";
+				archiveBtn.title = "Archive session";
+				archiveBtn.addEventListener("click", (e) => {
+					e.stopPropagation();
+					this._archiveSession(session.id);
+				});
+				item.append(archiveBtn);
+			}
+
 			return item;
 		};
 
 		// Open sessions at top
 		for (const session of openSessions) {
-			this.elSessionsList.append(renderItem(session));
+			this.elSessionsList.append(renderItem(session, true));
 		}
 
 		// Separator between open and historical
@@ -808,7 +870,7 @@ class RemoteClient {
 
 		// Historical sessions
 		for (const session of historicalSessions) {
-			const item = renderItem(session);
+			const item = renderItem(session, false);
 			item.classList.add("historical");
 			this.elSessionsList.append(item);
 		}
@@ -827,8 +889,8 @@ class RemoteClient {
 		// Update session list highlight
 		this._renderSessionList();
 
-		// Close sessions panel on mobile
-		this.elSessionsPanel.classList.add("hidden");
+		// Close sessions panel
+		this._closeSessionsPanel();
 
 		// Request session data
 		this._send({ type: "open_session", sessionId });
@@ -836,6 +898,12 @@ class RemoteClient {
 
 		// Clear chat and render what we have
 		this._renderMessages(sessionId);
+	}
+
+	_archiveSession(sessionId) {
+		this._closeSessionsPanel();
+		this._send({ type: "archive_session", sessionId });
+		// Optimistic: remove from open list locally, will be confirmed by sessions_response
 	}
 
 	// --- UI: Messages ---
@@ -968,14 +1036,19 @@ class RemoteClient {
 		}
 		body.append(textEl);
 
-		// Tool call cards — "invoked" while streaming, "success" when done
+		// Tool call cards â "invoked" while streaming, "success" when done
 		const toolCalls = turn.header.toolCalls;
 		if (toolCalls && toolCalls.length > 0) {
 			const cardsContainer = document.createElement("div");
 			cardsContainer.className = "tool-cards";
 			const cardStatus = isLast ? "invoked" : "success";
 			for (const tc of toolCalls) {
-				cardsContainer.append(this._createToolCard(tc, cardStatus));
+				const tcName = (tc.functionCall || tc.function || tc).name || tc.name || "";
+				if (tcName === "create_implementation_plan") {
+					cardsContainer.append(this._createPlanCard(tc, turn.header, isLast));
+				} else {
+					cardsContainer.append(this._createToolCard(tc, cardStatus));
+				}
 			}
 			body.append(cardsContainer);
 		}
@@ -1373,6 +1446,105 @@ class RemoteClient {
 		return { name: callObj.name || tc.name || "tool", args };
 	}
 
+	_createPlanCard(tc, message, isLast) {
+		const { args } = this._normalizeToolArgs(tc);
+		const planMd = args?.plan || "";
+		const tasksMd = args?.tasks || "";
+		const planStatus = message.planStatus || "pending";
+
+		const card = new Block();
+		card.className = `tool-card plan-card status-${planStatus}`;
+		card.dataset.toolId = tc.id || "";
+
+		// Header
+		const header = new Inline();
+		header.className = "plan-card-header";
+		const icon = new Icon("map");
+		icon.className = "plan-card-icon";
+		const label = new Inline("Implementation Plan");
+		label.className = "plan-card-label";
+		header.append(icon, label);
+
+		// Status badge
+		const badge = new Inline();
+		badge.className = `plan-card-badge badge-${planStatus}`;
+		if (planStatus === "accepted") badge.textContent = "Accepted";
+		else if (planStatus === "rejected") badge.textContent = "Rejected";
+		else badge.textContent = "Pending";
+		header.append(badge);
+
+		// View Plan button (opens artifact panel with full plan + tasks)
+		const viewBtn = new Button("View Plan");
+		viewBtn.className = "plan-view-btn";
+		viewBtn.icon = "open_in_new";
+		viewBtn.addEventListener("click", (e) => {
+			e.stopPropagation();
+			const fullContent = planMd + (tasksMd ? "\n\n" + tasksMd : "");
+			const session = this.sessions.find(s => s.id === this.activeSessionId);
+			const label = session?.name || "session";
+			this._artifactPanel.show();
+			this._artifactPanel.render({ path: `implementation_plan.md (${label})`, content: fullContent, type: "markdown" });
+		});
+		header.append(viewBtn);
+		card.append(header);
+
+		// Feedback + action buttons (only when pending)
+		if (planStatus === "pending") {
+			const feedbackWrap = new Block();
+			feedbackWrap.className = "plan-card-feedback";
+
+			const textarea = document.createElement("textarea");
+			textarea.className = "plan-feedback-input";
+			textarea.placeholder = "Optional feedback or refinement for the agent...";
+			feedbackWrap.append(textarea);
+
+			const actions = new Inline();
+			actions.className = "plan-card-actions";
+
+			const rejectBtn = new Button("Reject / Refine");
+			rejectBtn.className = "plan-reject-btn";
+			rejectBtn.icon = "close";
+			rejectBtn.addEventListener("click", (e) => {
+				e.stopPropagation();
+				this._respondPlan(message.id, false, textarea.value.trim());
+			});
+
+			const acceptBtn = new Button("Accept Plan");
+			acceptBtn.className = "plan-accept-btn";
+			acceptBtn.icon = "check";
+			acceptBtn.addEventListener("click", (e) => {
+				e.stopPropagation();
+				this._respondPlan(message.id, true, textarea.value.trim());
+			});
+
+			actions.append(rejectBtn, acceptBtn);
+			feedbackWrap.append(actions);
+			card.append(feedbackWrap);
+		}
+
+		return card;
+	}
+
+	async _respondPlan(messageId, accepted, comment) {
+		if (!this.activeSessionId) return;
+		this._send({
+			type: "respond_plan",
+			sessionId: this.activeSessionId,
+			messageId,
+			accepted,
+			comment,
+		});
+		// Optimistically update local state so the card reflects the new status
+		const msgs = this.messages.get(this.activeSessionId);
+		if (msgs) {
+			const msg = msgs.find(m => m.id === messageId);
+			if (msg) {
+				msg.planStatus = accepted ? "accepted" : "rejected";
+				this._renderMessages(this.activeSessionId);
+			}
+		}
+	}
+
 	_createToolCard(tc, status) {
 		const { name, args } = this._normalizeToolArgs(tc);
 
@@ -1749,7 +1921,11 @@ class RemoteClient {
 		this.elBtnSend.addEventListener("click", () => this._sendPrompt());
 		this.elBtnStop.addEventListener("click", () => this._stop());
 		this.elBtnSessions.addEventListener("click", () => {
-			this.elSessionsPanel.classList.toggle("hidden");
+			if (this.elSessionsPanel.classList.contains("open")) {
+				this._closeSessionsPanel();
+			} else {
+				this._openSessionsPanel();
+			}
 			this._requestSessions();
 		});
 

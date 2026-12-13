@@ -227,6 +227,12 @@ class RemoteService {
 			case "cmd_get_app_config":
 				this._handleGetAppConfig();
 				break;
+			case "cmd_respond_plan":
+				this._handleRespondPlan(msg);
+				break;
+			case "cmd_archive_session":
+				this._handleArchiveSession(msg);
+				break;
 			default:
 				console.warn("[RemoteService] Unknown command:", msg.type);
 		}
@@ -282,18 +288,18 @@ class RemoteService {
 				this._send({ type: "error", path, message: "Artifact is not a readable file" });
 				return;
 			}
-			const type = this._artifactType(path);
+			const artifactType = this._artifactType(path);
 			// Images are passed through as raw base64 (the panel builds a data URI);
 			// everything else is decoded to text.
 			let content = data;
-			if (type !== "image") {
+			if (artifactType !== "image") {
 				try {
 					content = decodeURIComponent(escape(atob(data)));
 				} catch (_) {
 					content = atob(data);
 				}
 			}
-			this._send({ type: "artifact_response", path, content, type });
+			this._send({ type: "artifact_response", path, content, artifactType });
 		} catch (e) {
 			console.error("[RemoteService] get_artifact failed:", e);
 			this._send({ type: "error", path, message: "Failed to read artifact" });
@@ -478,6 +484,48 @@ class RemoteService {
 		} catch (e) {
 			console.warn("[RemoteService] Failed to respond to approval:", e);
 			this._send({ type: "error", sessionId, message: "Failed to respond to approval" });
+		}
+	}
+
+	async _handleRespondPlan(msg) {
+		const { sessionId, messageId, accepted, comment } = msg;
+		const am = this._aiManager;
+		if (!am || !sessionId) return;
+
+		try {
+			// Ensure the target session is active so proceedWithImplementationPlan works
+			if (am.activeSessionId !== sessionId) {
+				await am.switchSession(sessionId);
+			}
+
+			// Call the standard plan response flow
+			await am.sessionsManager.proceedWithImplementationPlan(comment || "", accepted);
+
+			// Send updated session data back to remote clients so they can
+			// re-render the plan card with its final status
+			this._send({ type: "session_data_response", sessionId, session: am.activeSession });
+		} catch (e) {
+			console.warn("[RemoteService] Failed to respond to plan:", e);
+			this._send({ type: "error", sessionId, message: "Failed to respond to plan" });
+		}
+	}
+
+	async _handleArchiveSession(msg) {
+		const { sessionId } = msg;
+		const am = this._aiManager;
+		if (!am || !sessionId) return;
+
+		try {
+			const tab = am.sessionTabBar?.tabs?.find(t => t.config.id === sessionId);
+			if (!tab) {
+				this._send({ type: "error", message: `Session not found: ${sessionId}` });
+				return;
+			}
+			await am.sessionsManager.closeSessionTab(sessionId, tab);
+			// The tabs-updated event will trigger _pushSessionUpdate automatically.
+		} catch (e) {
+			console.warn("[RemoteService] Failed to archive session:", e);
+			this._send({ type: "error", message: "Failed to archive session" });
 		}
 	}
 

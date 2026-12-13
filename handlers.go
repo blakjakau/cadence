@@ -278,7 +278,15 @@ func checkRemoteRequestAuthorization(r *http.Request) bool {
 		return true
 	}
 
+	// For page navigations (GET with no Origin header), allow if remote is enabled.
+	// The real security enforcement is at the WebSocket level where Origin is always present.
 	origin := r.Header.Get("Origin")
+	if origin == "" && r.Method == http.MethodGet {
+		if appConfig.EnableRemoteClient {
+			return true
+		}
+		return false
+	}
 
 	if debugLogging {
 		log.Printf("[DEBUG] Remote auth check: method=%s, path=%s, origin='%s'", r.Method, r.URL.Path, origin)
@@ -292,30 +300,13 @@ func checkRemoteRequestAuthorization(r *http.Request) bool {
 		return false
 	}
 
-	// If no Origin header, check if it's a loopback address.
+	// If no Origin header and not a GET (e.g. API calls), check if it's a loopback address.
 	remoteIP := r.RemoteAddr
 	if colon := strings.LastIndex(remoteIP, ":"); colon != -1 {
 		remoteIP = remoteIP[:colon]
 	}
 	if remoteIP == "127.0.0.1" || remoteIP == "[::1]" {
 		return true
-	}
-
-	// For top-level navigations (no Origin header), accept if the Host header
-	// matches an allowed remote origin's host.
-	host := r.Host
-	if host != "" {
-		for _, pattern := range remoteAllowedOrigins {
-			_, pHost := splitOrigin(pattern)
-			if strings.HasPrefix(pHost, "*") {
-				suffix := strings.TrimPrefix(pHost, "*")
-				if host == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(host, suffix) {
-					return true
-				}
-			} else if host == pHost {
-				return true
-			}
-		}
 	}
 
 	// No Origin header: check for required API key.

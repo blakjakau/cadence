@@ -16,8 +16,6 @@
 //   allowRunCommand, sandboxCommands, allowSubAgents,
 //   thinkingLevel, connectionId, pinnedRoots[]
 
-import { Button } from "./button.mjs";
-
 const THINKING_LEVELS = [
 	{ value: "auto", label: "Think: Auto" },
 	{ value: "off", label: "Think: Off" },
@@ -82,11 +80,7 @@ class RemoteSessionSettings extends HTMLElement {
 		const title = document.createElement("span");
 		title.className = "rs-title";
 		title.textContent = "Session Settings";
-		const close = new Button("close");
-		close.className = "rs-close";
-		close.setIcon("close");
-		close.addEventListener("click", () => this.hide());
-		header.append(title, close);
+		header.append(title);
 		this.append(header);
 
 		const body = document.createElement("div");

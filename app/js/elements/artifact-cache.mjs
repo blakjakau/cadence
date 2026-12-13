@@ -45,6 +45,14 @@ export class ArtifactCache {
 		return items;
 	}
 
+	// Remove an entry by path. Returns the updated list.
+	remove(path) {
+		let items = this._load();
+		items = items.filter(i => i.path !== path);
+		this._save(items);
+		return items;
+	}
+
 	// Return the current cache (newest first).
 	list() {
 		return this._load();
