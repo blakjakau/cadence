@@ -29,7 +29,7 @@ p{font-size:0.95rem;line-height:1.6;color:#94a3b8}
 </head>
 <body>
 <div class="container">
-<svg class="icon" viewBox="50 50 175 150" xmlns="http://www.w3.org/2000/svg">
+<svg class="icon" viewBox="40 50 175 150" xmlns="http://www.w3.org/2000/svg">
 <defs>
 <linearGradient id="bf" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/><stop offset="50%" stop-color="#0284c7" stop-opacity="0.18"/><stop offset="100%" stop-color="#6366f1" stop-opacity="0.28"/></linearGradient>
 <linearGradient id="bs" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#7dd3fc"/><stop offset="50%" stop-color="#0ea5e9"/><stop offset="100%" stop-color="#818cf8"/></linearGradient>
