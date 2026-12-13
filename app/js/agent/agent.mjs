@@ -274,6 +274,7 @@ export class Agent {
 						if (aiManager.isSessionViewed(session.id) && shouldScroll && aiManager.conversationArea) {
 							aiManager.scrollToBottom(true);
 						}
+						aiManager._notifyRemoteStream(session.id, modelMessageId, fullResponse, updateData, "update");
 
 						// Scan streaming tokens for early truncation
 						const check = aiManager._checkStreamingResponse(fullResponse, session);
@@ -288,21 +289,23 @@ export class Agent {
 								.catch(err => reject(err));
 						}
 					},
-					onDone: async (fullResponse) => {
-						if (streamForciblyEnded) return;
-						currentFullResponse = fullResponse;
-						aiManager._stopGlow(session.id);
-						const finalizedResponse = await aiManager._finalizeModelMessage(fullResponse, null, callbacks, modelMessageId, responseBlock, session);
-						resolve(finalizedResponse);
-					},
-					onError: async (err) => {
-						aiManager._stopGlow(session.id);
-						if (streamForciblyEnded) {
-							resolve(currentFullResponse);
-							return;
-						}
-						reject(err);
-					},
+				onDone: async (fullResponse) => {
+					if (streamForciblyEnded) return;
+					currentFullResponse = fullResponse;
+					aiManager._stopGlow(session.id);
+					aiManager._notifyRemoteStream(session.id, modelMessageId, fullResponse, null, "done");
+					const finalizedResponse = await aiManager._finalizeModelMessage(fullResponse, null, callbacks, modelMessageId, responseBlock, session);
+					resolve(finalizedResponse);
+				},
+				onError: async (err) => {
+					aiManager._stopGlow(session.id);
+					if (streamForciblyEnded) {
+						resolve(currentFullResponse);
+						return;
+					}
+					aiManager._notifyRemoteStream(session.id, modelMessageId, err.message, null, "error", err.message);
+					reject(err);
+				},
 					onPrefillProgress: (progressData) => {
 						if (streamForciblyEnded) return;
 						const total = progressData.total;
@@ -907,6 +910,8 @@ export class Agent {
 								// When the user clicks Approve or Deny, the approval handler will execute the command and resume the agent.
 								aiManager.setSessionProcessing(session.id, false);
 								aiManager._updateTabStatus(session.id, "halted");
+								// Notify remote clients that a command approval is now pending
+								aiManager._notifyRemoteStream(session.id, null, null, null, "approval");
 								return;
 							}
 							if (toolCall.name === "query") {
@@ -930,6 +935,15 @@ export class Agent {
 					} else {
 						toolResult = `Error: User rejected the change to ${toolCall.arguments.path || "file"}.`;
 					}
+
+					// Notify remote clients that this tool call has completed
+					// (so they can flip the card badge from INVOKED to SUCCESS/FAILED).
+					const toolSucceeded = approved && !toolResult.startsWith("Error");
+					aiManager._notifyRemoteStream(session.id, modelMessageId, null, {
+						toolCallId: toolCall.id,
+						toolName: toolCall.name,
+						success: toolSucceeded,
+					}, "tool_done");
 
 					// Check wait conditions
 					if (toolCall.name === "create_sub_agent") {

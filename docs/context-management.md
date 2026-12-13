@@ -134,6 +134,7 @@ A load-time **JIT backfill** re-archives legacy sessions whose raw spans were ne
 ### The scratchpad
 - **Session-scoped**, stored on `session.scratchpad` (persisted via `workspaceClient.setSession`). **Not** file-based — there is no `scratch/history.md` in the repo; the scratchpad lives on the session record. (The plan's reference to `scratch/history.md` is a non-existent file.)
 - **Evergreen:** re-injected every turn as a leading `=== CADENCE'S SCRATCHPAD ===` system turn, so key findings/decisions/next-steps survive dialogue pruning and compaction.
+- **Persistence:** Each scratchpad revision is stored in the Cadence BBolt database alongside the session record. It survives across page refreshes and model compactions within the session lifetime.
 - **Tools:** `scratchpad_write` (modes `replace` default / `append`) and `scratchpad_clear` (`agent-tools.mjs`). `write` enforces a **4 KB byte limit** and snapshots the previous content into scratchpad history before overwriting/clearing. `replace` is destructive; `append` concatenates.
 
 ### The ephemeral nudge
@@ -223,6 +224,7 @@ The effect: sub-agents operate on **isolated, focused contexts** with no access 
 - **Model compliance on the nudge.** Nudge efficacy varies across backends (some may reply inline instead of calling `scratchpad_write`). *Recommendation:* track backend telemetry on nudge→`scratchpad_write` conversion and tune phrasing/strength if non-compliance rises.
 - **Index-drift edge cases.** `cullIndex` is built on-the-fly over the windowed dialogue; the empty-model-turn filter and gap-marker exclusion are the subtle parts. *Recommendation:* keep `tests/test-cull-history.mjs` in lockstep with any change to `CULLEABLE_TYPES` or `isNonEmptyModelTurn`.
 - **Archive growth.** As sessions accumulate many compaction cycles, per-session archives grow. *Recommendation:* ensure lazy-loading / summary-index queries for archive retrieval so ultra-long sessions stay fast to load.
+- **Scratchpad persistence.** The scratchpad lives in `session.scratchpad` and is persisted via `workspaceClient.setSession`. Each scratchpad revision is stored in the Cadence BBolt database alongside the session record. It is **not** file-based (no `scratch/history.md`), and it is **not** recoverable across a page refresh or session loss — it survives only within the session lifetime. *Recommendation:* clarify that "session-scoped" means "session-lifetime only" rather than "not persisted to disk."
 - **Dead code.** `MAX_RECENT_MESSAGES_TO_PRESERVE = 5` is exported-but-unused. *Recommendation:* remove it (or wire it) to avoid misleading future readers about the windowing model.
 - **Timeout semantics.** On the 90 s preemption timeout the seed is retained and the in-flight compaction lands later; a reader should understand the summary may arrive *after* the turn that triggered it. *Recommendation:* document/surface this in the progress chip copy if it isn't already.
 - **Summarizer budget coupling.** The 48k ceiling / 60%-of-window floor are hardcoded. *Recommendation:* consider making the hard ceiling configurable per-connection for very large or very small models.

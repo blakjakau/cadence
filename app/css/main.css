@@ -1157,6 +1157,7 @@ ui-sidebar-panel#terminal-panel[active] {
     display: flex;
 }
 
+.message-text pre,
 ui-sidebar-panel pre {
     max-width: 100%;
     overflow-x: auto;

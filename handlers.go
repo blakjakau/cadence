@@ -152,7 +152,7 @@ var upgrader = websocket.Upgrader{
 	WriteBufferSize: 1024,
 	CheckOrigin: func(r *http.Request) bool {
 		origin := r.Header.Get("Origin")
-		if allowedOrigins[origin] {
+		if isAllowedOrigin(origin) {
 			return true
 		}
 		log.Printf("[SECURITY] Denied connection from invalid origin: %s", origin)
@@ -171,7 +171,7 @@ func checkRequestAuthorization(r *http.Request) bool {
 
 	if origin != "" {
 		// If an Origin header is present, enforce CORS based on allowedOrigins.
-		if allowedOrigins[origin] {
+		if isAllowedOrigin(origin) {
 			return true
 		}
 		log.Printf("[SECURITY] Denied: Invalid Origin '%s' from %s", origin, r.RemoteAddr)
@@ -186,6 +186,27 @@ func checkRequestAuthorization(r *http.Request) bool {
 	}
 	if remoteIP == "127.0.0.1" || remoteIP == "[::1]" { // Check for IPv4 and IPv6 loopback
 		return true // Allow loopback without Origin or API key
+	}
+
+	// For top-level navigations (no Origin header), accept if the Host header
+	// matches an allowed origin's host. This allows remote clients to load
+	// pages directly via a domain (e.g. https://cadence.jakbox.dev/remote).
+	host := r.Host
+	if host != "" {
+		for _, pattern := range allowedOrigins {
+			// For a top-level navigation we only have the Host header, so we
+			// compare against the pattern's host portion (ignoring its scheme).
+			_, pHost := splitOrigin(pattern)
+			if strings.HasPrefix(pHost, "*") {
+				// Wildcard subdomain: "*.jakbox.dev" matches host "jakbox.dev" or any subdomain.
+				suffix := strings.TrimPrefix(pHost, "*")
+				if host == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(host, suffix) {
+					return true
+				}
+			} else if host == pHost {
+				return true
+			}
+		}
 	}
 
 	// No Origin header: check for required API key.
@@ -214,6 +235,92 @@ func checkRequestAuthorization(r *http.Request) bool {
 	if debugLogging {
 		log.Printf("[DEBUG] Denied: No Origin and no API key configured/provided for %s", r.RemoteAddr)
 	}
+	return false
+}
+
+// isAllowedRemoteOrigin reports whether the given origin is permitted by
+// remoteAllowedOrigins (the workspace-configured list for /remote access).
+func isAllowedRemoteOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	originScheme, originHost := splitOrigin(origin)
+	for _, pattern := range remoteAllowedOrigins {
+		var pScheme, pHost string
+		if strings.Contains(pattern, "://") {
+			pScheme, pHost = splitOrigin(pattern)
+		} else {
+			pHost = pattern
+		}
+		if pScheme != "" && pScheme != originScheme {
+			continue
+		}
+		if strings.HasPrefix(pHost, "*") {
+			suffix := strings.TrimPrefix(pHost, "*")
+			if originHost == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(originHost, suffix) {
+				return true
+			}
+		} else if originHost == pHost {
+			return true
+		}
+	}
+	return false
+}
+
+// checkRemoteRequestAuthorization is like checkRequestAuthorization but uses
+// remoteAllowedOrigins (workspace-configured) instead of the global allowedOrigins.
+// It is used only by the /remote endpoint.
+// If EnableRemoteClient is true but no custom origins are configured, access is
+// unrestricted (the user enabled remote access without specifying a restriction).
+func checkRemoteRequestAuthorization(r *http.Request) bool {
+	// Enabled with no origin restriction → allow all.
+	if appConfig.EnableRemoteClient && len(appConfig.AllowedOrigins) == 0 {
+		return true
+	}
+
+	// For page navigations (GET with no Origin header), allow if remote is enabled.
+	// The real security enforcement is at the WebSocket level where Origin is always present.
+	origin := r.Header.Get("Origin")
+	if origin == "" && r.Method == http.MethodGet {
+		if appConfig.EnableRemoteClient {
+			return true
+		}
+		return false
+	}
+
+	if debugLogging {
+		log.Printf("[DEBUG] Remote auth check: method=%s, path=%s, origin='%s'", r.Method, r.URL.Path, origin)
+	}
+
+	if origin != "" {
+		if isAllowedRemoteOrigin(origin) {
+			return true
+		}
+		log.Printf("[SECURITY] Remote denied: Invalid Origin '%s' from %s", origin, r.RemoteAddr)
+		return false
+	}
+
+	// If no Origin header and not a GET (e.g. API calls), check if it's a loopback address.
+	remoteIP := r.RemoteAddr
+	if colon := strings.LastIndex(remoteIP, ":"); colon != -1 {
+		remoteIP = remoteIP[:colon]
+	}
+	if remoteIP == "127.0.0.1" || remoteIP == "[::1]" {
+		return true
+	}
+
+	// No Origin header: check for required API key.
+	if requiredAPIKey != "" {
+		providedKey := r.Header.Get("X-Cadence-Key")
+		if providedKey == "" {
+			providedKey = r.URL.Query().Get("key")
+		}
+		if providedKey == requiredAPIKey {
+			return true
+		}
+	}
+
+	log.Printf("[DEBUG] Remote denied: No Origin and no API key configured/provided for %s", r.RemoteAddr)
 	return false
 }
 

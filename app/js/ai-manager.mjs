@@ -1249,6 +1249,10 @@ isNativeReasoning,
 			this.activeSession.thinkingLevel = val;
 			await workspaceClient.setSession(this.activeSession.id, this.activeSession);
 			this._updateAIInfoDisplay();
+			// Relay the thinking-level change to remote clients (mirrors switchConnection).
+			document.dispatchEvent(new CustomEvent("session-settings-changed", {
+				detail: { session: this.activeSession }
+			}));
 		});
 
 		buttonContainer.append(this.artifactsButton);
@@ -2203,6 +2207,7 @@ isNativeReasoning,
 					const thought = updateData?.thought ?? callbacks.thought;
 					const isThinking = updateData?.isThinking ?? callbacks.isThinking;
 					responseBlock.updateContent(fullResponse, false, toolCalls, thought, isThinking);
+					this._notifyRemoteStream(sessionId, modelMessageId, fullResponse, updateData, "update");
 				},
 				onDone: async (fullResponse) => {
 					const modelMessage = { id: modelMessageId, role: "model", type: "model", content: fullResponse, diffStatuses: [], timestamp: Date.now() };
@@ -2217,6 +2222,7 @@ isNativeReasoning,
 					await workspaceClient.setSession(sessionId, session);
 					
 					responseBlock.finalize(fullResponse, modelMessage);
+					this._notifyRemoteStream(sessionId, modelMessageId, fullResponse, null, "done");
 					this.setSessionProcessing(sessionId, false);
 					this.processNextQueuedPrompt(sessionId);
 				},
@@ -2227,6 +2233,7 @@ isNativeReasoning,
 					await workspaceClient.setSession(sessionId, session);
 					
 					responseBlock.finalize(err.message, errMessage);
+					this._notifyRemoteStream(sessionId, modelMessageId, err.message, null, "error", err.message);
 					this.setSessionProcessing(sessionId, false);
 					this.processNextQueuedPrompt(sessionId);
 				}
@@ -2510,6 +2517,9 @@ isNativeReasoning,
 
 		this._updateAIInfoDisplay();
 		this._dispatchContextUpdate("ai_connection_switched");
+		document.dispatchEvent(new CustomEvent("session-settings-changed", {
+			detail: { session: this.activeSession }
+		}));
 		if (this.sessionsManager?._broadcast) {
 			this.sessionsManager._broadcast('session_updated', {
 				sessionId: this.activeSession.id,
@@ -2941,6 +2951,12 @@ isNativeReasoning,
 			this.historyManager.updateMessageTokenCounts(this.activeSession).catch(err => {
 				console.warn("[AIManager] Failed to update background token counts:", err);
 			});
+		}
+	}
+
+	_notifyRemoteStream(sessionId, messageId, fullResponse, updateData, phase, error) {
+		if (this._remoteStreamCallback) {
+			this._remoteStreamCallback(sessionId, messageId, fullResponse, updateData, phase, error);
 		}
 	}
 
@@ -3397,6 +3413,7 @@ isNativeReasoning,
 				if (this.isSessionViewed(targetSessionId) && shouldScroll && this.conversationArea) {
 					this.scrollToBottom(true);
 				}
+				this._notifyRemoteStream(targetSessionId, modelMessageId, fullResponse, updateData, "update");
 			},
 			onDone: async (fullResponse, contextRatioPercent) => { // Mark async to await set
 				this._stopGlow(targetSessionId);
@@ -3580,15 +3597,16 @@ isNativeReasoning,
 					}
 				}
 
-				if (this.isSessionViewed(targetSessionId)) {
-					this._dispatchContextUpdate("append_model"); // Dispatch after model response
-				}
+			if (this.isSessionViewed(targetSessionId)) {
+				this._dispatchContextUpdate("append_model"); // Dispatch after model response
+			}
 
-				this.setSessionProcessing(targetSessionId, false);
-				this.processNextQueuedPrompt(targetSessionId);
-			},
-			onError: async (error) => { // Mark async to await set
-				this._stopGlow(targetSessionId);
+			this._notifyRemoteStream(targetSessionId, modelMessageId, fullResponse, null, "done");
+			this.setSessionProcessing(targetSessionId, false);
+			this.processNextQueuedPrompt(targetSessionId);
+		},
+		onError: async (error) => { // Mark async to await set
+			this._stopGlow(targetSessionId);
 				// The spinner is also removed here when innerHTML is overwritten.
 				responseBlock.style.minHeight = ''; // Reset min-height on error too
 				if (typeof responseBlock.updateContent === 'function') {
@@ -3612,14 +3630,15 @@ isNativeReasoning,
 				targetSession.lastModified = Date.now();
 				await workspaceClient.setSession(targetSession.id, targetSession);
 
-				if (this.isSessionViewed(targetSessionId)) {
-					this._dispatchContextUpdate("append_error");
-				}
+			if (this.isSessionViewed(targetSessionId)) {
+				this._dispatchContextUpdate("append_error");
+			}
 
-				this.setSessionProcessing(targetSessionId, false);
-				this.processNextQueuedPrompt(targetSessionId);
-			},
-			onContextRatioUpdate: (ratio) => { /* ... */ },
+			this._notifyRemoteStream(targetSessionId, modelMessageId, error.message, null, "error", error.message);
+			this.setSessionProcessing(targetSessionId, false);
+			this.processNextQueuedPrompt(targetSessionId);
+		},
+		onContextRatioUpdate: (ratio) => { /* ... */ },
 			onPrefillProgress: (progressData) => {
 				if (this.activeSessionId === targetSessionId) {
 					const total = progressData.total;
@@ -4671,6 +4690,7 @@ ${priorCycleContext}`;
 				if (shouldScroll && this.conversationArea) {
 					this.scrollToBottom(true);
 				}
+				this._notifyRemoteStream(this.activeSessionId, modelMessageId, fullResponse, updateData, "update");
 			},
 			onDone: async (fullResponse) => {
 				this._stopGlow(this.activeSessionId);
@@ -4851,38 +4871,40 @@ ${priorCycleContext}`;
 					}
 				}
 
-				this._dispatchContextUpdate("append_model");
+			this._dispatchContextUpdate("append_model");
 
-				this._isProcessing = false;
-				this._setButtonsDisabledState(false);
-			},
-			onError: async (error) => {
-				this._stopGlow(this.activeSessionId);
-				responseBlock.style.minHeight = '';
-				if (typeof responseBlock.updateContent === 'function') {
-					responseBlock.updateContent(`Error: ${error.message}`);
-				} else {
-					responseBlock.innerHTML = `Error: ${error.message}`;
-				}
-				console.error(`Error calling ${this.ai.config.model} API:`, error);
+			this._notifyRemoteStream(this.activeSessionId, modelMessageId, fullResponse, null, "done");
+			this._isProcessing = false;
+			this._setButtonsDisabledState(false);
+		},
+		onError: async (error) => {
+			this._stopGlow(this.activeSessionId);
+			responseBlock.style.minHeight = '';
+			if (typeof responseBlock.updateContent === 'function') {
+				responseBlock.updateContent(`Error: ${error.message}`);
+			} else {
+				responseBlock.innerHTML = `Error: ${error.message}`;
+			}
+			console.error(`Error calling ${this.ai.config.model} API:`, error);
 
-				const errorMessage = {
-					id: modelMessageId,
-					role: "error",
-					type: "error",
-					content: `Error: ${error.message}`,
-					timestamp: Date.now(),
-					diffStatuses: [],
-				};
-				this.activeSession.messages.push(errorMessage);
-				this.activeSession.lastModified = Date.now();
-				await workspaceClient.setSession(this.activeSession.id, this.activeSession);
+			const errorMessage = {
+				id: modelMessageId,
+				role: "error",
+				type: "error",
+				content: `Error: ${error.message}`,
+				timestamp: Date.now(),
+				diffStatuses: [],
+			};
+			this.activeSession.messages.push(errorMessage);
+			this.activeSession.lastModified = Date.now();
+			await workspaceClient.setSession(this.activeSession.id, this.activeSession);
 
-				this._dispatchContextUpdate("append_error");
+			this._dispatchContextUpdate("append_error");
 
-				this._isProcessing = false;
-				this._setButtonsDisabledState(false);
-			},
+			this._notifyRemoteStream(this.activeSessionId, modelMessageId, error.message, null, "error", error.message);
+			this._isProcessing = false;
+			this._setButtonsDisabledState(false);
+		},
 			onContextRatioUpdate: (ratio) => {},
 		};
 

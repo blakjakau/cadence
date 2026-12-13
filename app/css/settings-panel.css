@@ -10,7 +10,25 @@ ui-settings-panel {
     background: var(--bg-primary);
     z-index: 2;
     box-sizing: border-box;
+    overflow:auto;
 }
+
+ui-settings-panel::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+ui-settings-panel::-webkit-scrollbar-track {
+    width: 8px;
+    height: 8px;
+    box-shadow: inset 0 0 6px var(--shadow-color);
+}
+
+ui-settings-panel::-webkit-scrollbar-thumb {
+    background-color: var(--text-muted);
+    border-radius: 4px;
+}
+
 
 .settings-panel,
 .settings-panel-container {

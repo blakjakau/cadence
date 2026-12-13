@@ -666,7 +666,7 @@ func handleWsRequest(ws *websocket.Conn, req fileRequest) {
 		var roots []string
 		var ignorePaths []string
 
-		if err := json.Unmarshal([]byte(req.Content), &payload); err == nil && len(payload.Roots) > 0 {
+		if err := json.Unmarshal([]byte(req.Content), &payload); err == nil {
 			roots = payload.Roots
 			ignorePaths = payload.IgnorePaths
 		} else {

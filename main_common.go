@@ -123,6 +123,9 @@ func runCadenceServer(block bool) {
 func createServerMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/terminal", terminalServer)
+	mux.HandleFunc("/ws/remote", remoteServer)
+	mux.HandleFunc("/remote-client", remoteClientPageHandler)
+	mux.HandleFunc("/remote", remoteClientPageHandler)
 	mux.HandleFunc("/up", upcheckHandler)
 	mux.HandleFunc("/files", filesApiHandler)
 	mux.HandleFunc("/api/config", appConfigHandler)
@@ -243,17 +246,60 @@ func initLogging() {
 const version = "0.1.2"
 
 var port = "3022"
-var allowedOrigins = map[string]bool{
-	"https://cadence.jakbox.dev": true,
-	"https://cadence.jakbox.net": true,
-	"https://code.jakbox.dev":    true,
-	"https://code.jakbox.net":    true,
-	"http://localhost:8083":      true,
-	"http://localhost:3022":      true,
-	"http://localhost:3023":      true,
-	"http://localhost":           true,
-	"http://127.0.0.1:3022":      true,
-	"http://127.0.0.1:3023":      true,
+// allowedOrigins is a list of origin patterns. Each entry may be:
+//   - an exact origin, e.g. "https://cadence.jakbox.dev" or "http://localhost:3022"
+//   - a wildcard subdomain, e.g. "*.jakbox.dev" (matches the domain and any subdomain)
+//   - a bare domain, e.g. "jakbox.dev" (matches the domain and all its subdomains)
+var allowedOrigins = defaultAllowedOrigins
+
+// remoteAllowedOrigins controls access to the /remote endpoint only.
+// It is updated at runtime by refreshAllowedOrigins() from workspace settings.
+var remoteAllowedOrigins = defaultAllowedOrigins
+
+// splitOrigin splits an origin (or origin pattern) into its scheme and host
+// (with optional port). The scheme is empty when the pattern has no scheme.
+// Any trailing path/query/fragment is stripped from the host.
+func splitOrigin(origin string) (scheme, host string) {
+	if i := strings.Index(origin, "://"); i >= 0 {
+		rest := origin[i+3:]
+		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+			rest = rest[:j]
+		}
+		return origin[:i], rest
+	}
+	return "", origin
+}
+
+// isAllowedOrigin reports whether the given origin is permitted by allowedOrigins.
+// A pattern may be an exact origin ("https://cadence.jakbox.dev"), a wildcard
+// subdomain ("*.jakbox.dev" or "https://*.jakbox.dev"), or a bare domain
+// ("jakbox.dev"). When a pattern carries a scheme, the origin's scheme must match.
+func isAllowedOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	originScheme, originHost := splitOrigin(origin)
+	for _, pattern := range allowedOrigins {
+		var pScheme, pHost string
+		if strings.Contains(pattern, "://") {
+			pScheme, pHost = splitOrigin(pattern)
+		} else {
+			pHost = pattern // bare domain, any scheme
+		}
+		if pScheme != "" && pScheme != originScheme {
+			continue
+		}
+		if strings.HasPrefix(pHost, "*") {
+			// Wildcard subdomain: "*.jakbox.dev" -> suffix ".jakbox.dev".
+			suffix := strings.TrimPrefix(pHost, "*")
+			if originHost == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(originHost, suffix) {
+				return true
+			}
+		} else if originHost == pHost {
+			return true
+		}
+	}
+	return false
 }
 var rootFlag string
 var serveFlag string
@@ -297,7 +343,7 @@ func activityMiddleware(next http.Handler) http.Handler {
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if allowedOrigins[origin] {
+		if isAllowedOrigin(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Cadence-Key")

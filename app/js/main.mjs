@@ -18,6 +18,8 @@ import {
 import { observeFile, unobserveFile } from "./fileSystemObserver.mjs"
 import conduitClient from "./conduit-client.mjs?v=1778190000000"
 import syntaxValidator from "./syntax-validator.mjs"
+import aiManager from "./ai-manager.mjs"
+import remoteService from "./remote-service.mjs"
 
 function updateIndexerStatus(data) {
 	const el = document.getElementById('indexer_status');
@@ -69,7 +71,7 @@ conduitClient.on('write', (msg) => {
 });
 
 conduitClient.on('connect', () => {
-	if (workspace && workspace.folders) {
+	if (workspace && workspace.folders && workspace.folders.length > 0) {
 		conduitClient.wsSetActiveRoots(workspace.folders).catch(e => console.warn(e));
 	}
 	conduitClient.wsGetIndexerStatus().then(res => {
@@ -133,6 +135,7 @@ function safeString(string) {
 ui.create()
 window.ui = ui
 window.modal = Modal // Assign the singleton instance
+remoteService.init(aiManager)
 window.code = {
 	version: (() => {
 		const last = "0.8.0"
@@ -1088,7 +1091,11 @@ const execCommandRemoveAllFolders = () => {
 	}, 400)
 }
 
-const execCommandRefreshFolders = () => {}
+const execCommandRefreshFolders = () => {
+	if (window.ui?.fileList?.refreshFolders) {
+		window.ui.fileList.refreshFolders();
+	}
+}
 
 const execCommandRefreshOpenFiles = async () => {
 	const tabsToReload = []
@@ -1742,6 +1749,136 @@ const renderEditorSettingsView = (panelContent) => {
 
 		execCommandEditorOptions();
 		await saveAppConfig();
+	});
+
+	// --- Remote Access accordion (separate from Editor Settings) ---
+	const remoteSchema = [
+		{ type: "checkbox", id: "remote-enable-client", label: "Enable Remote Client", text: "Allow remote clients to connect" },
+		{ type: "textarea", id: "remote-allowed-origins", label: "Allowed Origins (one per line)", rows: 5, text: "Origin patterns allowed to connect. Supports wildcards: *.example.com, http://localhost:3022" },
+		{ type: "checkbox", id: "remote-enable-session-settings", label: "Enable Session Settings", text: "Show session settings panel to remote clients" },
+		{ type: "checkbox", id: "remote-allow-prompts", label: "Allow Remote Prompts", text: "Allow remote clients to send prompts" }
+	];
+	const remoteValues = {
+		"remote-enable-client": app.enableRemoteClient !== false,
+		"remote-allowed-origins": (app.allowedOrigins || []).join('\n'),
+		"remote-enable-session-settings": app.enableSessionSettings !== false,
+		"remote-allow-prompts": app.allowRemotePrompts !== false
+	};
+
+	// Build the second accordion manually since SettingsPanel.render() only supports one
+	const container = panelContent.querySelector(".artifacts-accordion-container");
+	const remoteAccordion = document.createElement("div");
+	remoteAccordion.className = "accordion-item expanded";
+
+	const rHeader = document.createElement("div");
+	rHeader.className = "accordion-header";
+	const rHeaderLeft = document.createElement("div");
+	rHeaderLeft.className = "header-left";
+	const rIcon = document.createElement("ui-icon");
+	rIcon.textContent = "wifi";
+	rIcon.style.color = "#2ea043";
+	const rTitle = document.createElement("span");
+	rTitle.textContent = "Remote Access";
+	rHeaderLeft.append(rIcon, rTitle);
+	rHeader.append(rHeaderLeft);
+	const rArrow = document.createElement("ui-icon");
+	rArrow.className = "expand-arrow";
+	rArrow.textContent = "expand_less";
+	rHeader.append(rArrow);
+
+	const rContent = document.createElement("div");
+	rContent.className = "accordion-content";
+	rContent.style.padding = "20px";
+
+	const rForm = document.createElement("form");
+	rForm.className = "settings-grid";
+	rForm.addEventListener("submit", (e) => e.preventDefault());
+
+	for (const item of remoteSchema) {
+		const itemContainer = new Block();
+		itemContainer.classList.add("setting-item", `setting-type-${item.type}`);
+		let label, input;
+		if (item.label && item.type !== "heading") {
+			label = document.createElement("label");
+			label.textContent = item.label;
+			label.setAttribute("for", item.id);
+		}
+		switch (item.type) {
+			case "textarea":
+				input = document.createElement("textarea");
+				input.id = item.id;
+				input.name = item.id;
+				input.value = remoteValues[item.id] || "";
+				if (item.rows) input.rows = item.rows;
+				if (label) itemContainer.append(label);
+				itemContainer.append(input);
+				break;
+			case "checkbox":
+			case "boolean":
+				if (label) itemContainer.append(label);
+				const cbWrapper = new Block();
+				const cbLabel = document.createElement("label");
+				input = document.createElement("input");
+				input.type = "checkbox";
+				input.id = item.id;
+				input.name = item.id;
+				input.checked = !!remoteValues[item.id];
+				cbLabel.append(input, ` ${item.text || ""}`);
+				cbWrapper.append(cbLabel);
+				itemContainer.append(cbWrapper);
+				break;
+		}
+		rForm.append(itemContainer);
+	}
+
+	// Save dynamically on change (checkbox toggle / textarea blur).
+	rForm.addEventListener("change", () => {
+		const vals = {};
+		for (const item of remoteSchema) {
+			const el = rForm.querySelector(`[name="${item.id}"]`);
+			if (!el) continue;
+			if (item.type === "checkbox" || item.type === "boolean") vals[item.id] = el.checked;
+			else vals[item.id] = el.value;
+		}
+		panelContent.dispatch("remote-settings-saved", vals);
+	});
+
+	rContent.append(rForm);
+	remoteAccordion.append(rHeader, rContent);
+	container.append(remoteAccordion);
+
+	rHeader.onclick = () => {
+		const isExpanded = remoteAccordion.classList.toggle("expanded");
+		if (isExpanded) {
+			rContent.style.display = "";
+			rArrow.style.transform = "rotate(0deg)";
+			rArrow.textContent = "expand_less";
+		} else {
+			rContent.style.display = "none";
+			rArrow.style.transform = "rotate(180deg)";
+			rArrow.textContent = "expand_more";
+		}
+	};
+
+	panelContent.off("remote-settings-saved");
+	panelContent.on("remote-settings-saved", async (e) => {
+		app.enableRemoteClient = !!e.detail["remote-enable-client"];
+		app.allowedOrigins = (e.detail["remote-allowed-origins"] || "").split('\n').map(s => s.trim()).filter(s => s);
+		app.enableSessionSettings = !!e.detail["remote-enable-session-settings"];
+		app.allowRemotePrompts = !!e.detail["remote-allow-prompts"];
+
+		await saveAppConfig();
+		window.modal.toast("Remote access settings saved.");
+
+		// Notify remote-service to relay the updated config to remote clients
+		document.dispatchEvent(new CustomEvent("app-config-changed", {
+			detail: {
+				allowedOrigins: app.allowedOrigins || [],
+				enableRemoteClient: app.enableRemoteClient,
+				enableSessionSettings: app.enableSessionSettings,
+				allowRemotePrompts: app.allowRemotePrompts
+			}
+		}));
 	});
 }
 
@@ -3045,7 +3182,7 @@ const defaultTab = (targetTabs) => {
 		session: defaultSession,
 		defaultStatusIcon: "description",
 	})
-	setupSessionChangeListener(newSession, tab)
+	setupSessionChangeListener(defaultSession, tab)
 
 	// Determine which editor and media view to use based on the targetTabs
 	let editorToUse = leftEdit
@@ -4325,6 +4462,13 @@ setTimeout(async () => {
 		app.keyboardHandler = stored?.keyboardHandler || "ace/keyboard/sublime"
 
 		app.systemPromptConfig = stored?.systemPromptConfig || {} // NEW
+
+		// Remote access settings
+		app.enableRemoteClient = stored?.enableRemoteClient !== false
+		app.allowedOrigins = stored?.allowedOrigins || []
+		app.enableSessionSettings = stored?.enableSessionSettings !== false
+		app.allowRemotePrompts = stored?.allowRemotePrompts !== false
+
 		// Apply any stored editor settings immediately after loading them.
 		execCommandEditorOptions()
 

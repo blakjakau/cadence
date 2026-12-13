@@ -41,6 +41,11 @@ type AppConfig struct {
 	SystemPromptConfig       map[string]interface{} `json:"systemPromptConfig,omitempty"`
 	Workspace                string                 `json:"workspace,omitempty"`
 	Port                     string                 `json:"port,omitempty"`
+	// Remote access settings
+	AllowedOrigins       []string `json:"allowedOrigins,omitempty"`
+	EnableRemoteClient   bool     `json:"enableRemoteClient"`
+	EnableSessionSettings bool    `json:"enableSessionSettings"`
+	AllowRemotePrompts   bool     `json:"allowRemotePrompts"`
 }
 
 type Workspace struct {
@@ -141,6 +146,43 @@ func loadAppConfig() {
 	if appConfig.Workspaces == nil {
 		appConfig.Workspaces = []string{"default"}
 	}
+
+	refreshAllowedOrigins()
+}
+
+// defaultAllowedOrigins is the hardcoded fallback used when no origins are
+// configured in the workspace settings.
+var defaultAllowedOrigins = []string{
+	"http://localhost:8083",
+	"http://localhost:3022",
+	"http://localhost:3023",
+	"http://localhost",
+	"http://127.0.0.1:3022",
+	"http://127.0.0.1:3023",
+}
+
+// refreshAllowedOrigins updates the remoteAllowedOrigins slice from the
+// current appConfig. The hardcoded defaults (localhost) are always included;
+// user-configured origins extend the list. This only affects the /remote endpoint.
+func refreshAllowedOrigins() {
+	// configMutex.Lock()
+	// defer configMutex.Unlock()
+	origins := make([]string, 0, len(defaultAllowedOrigins)+len(appConfig.AllowedOrigins))
+	origins = append(origins, defaultAllowedOrigins...)
+	for _, o := range appConfig.AllowedOrigins {
+		// Avoid duplicates
+		found := false
+		for _, d := range defaultAllowedOrigins {
+			if d == o {
+				found = true
+				break
+			}
+		}
+		if !found {
+			origins = append(origins, o)
+		}
+	}
+	remoteAllowedOrigins = origins
 }
 
 func saveAppConfigToDisk() {
@@ -188,6 +230,7 @@ func appConfigHandler(w http.ResponseWriter, r *http.Request) {
 		configMutex.Unlock()
 
 		saveAppConfigToDisk()
+		refreshAllowedOrigins()
 		w.WriteHeader(http.StatusOK)
 	} else {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

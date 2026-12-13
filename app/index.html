@@ -65,17 +65,17 @@
 			}, 500)
 		} else {
 			/* Only register a service worker if it's supported AND we are not on a local server */
-			if ('serviceWorker' in navigator) {
-				const isLocalServer = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" || window.location.hostname.endsWith(".localhost");
-				if (isLocalServer) {
-					// In local server mode, unregister any existing workers to clear cache
-					navigator.serviceWorker.getRegistrations().then(registrations => {
-						for (let registration of registrations) { registration.unregister(); }
-					});
-				} else {
-					navigator.serviceWorker.register('/service-worker.js', { scope: "/" });
-				}
-			}
+			// if ('serviceWorker' in navigator) {
+			// 	const isLocalServer = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" || window.location.hostname.endsWith(".localhost");
+			// 	if (isLocalServer) {
+			// 		// In local server mode, unregister any existing workers to clear cache
+			// 		navigator.serviceWorker.getRegistrations().then(registrations => {
+			// 			for (let registration of registrations) { registration.unregister(); }
+			// 		});
+			// 	} else {
+			// 		navigator.serviceWorker.register('/service-worker.js', { scope: "/" });
+			// 	}
+			// }
 		}
 		
 	</script>
