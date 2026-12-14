@@ -1111,12 +1111,19 @@ Snippet: ${r.content || r.snippet || ""}`;
             const lowercaseQuery = query.toLowerCase();
             const searchedPaths = new Set();
 
-            // 1. Search all local active editor buffers (open files) first
+            // 1. Search local unsaved (dirty) editor buffers first.
+            // Saved buffers live on disk and are covered by the backend search
+            // in phase 2, so they are intentionally skipped here to avoid a
+            // long synchronous scan of every open tab.
             const openTabs = [...(window.ui?.leftTabs?.tabs || []), ...(window.ui?.rightTabs?.tabs || [])];
             for (const tab of openTabs) {
+                // Only dirty (unsaved) buffers hold content the backend cannot
+                // see; clean buffers are left to the disk search in phase 2.
+                if (!tab.changed) continue;
+
                 const path = tab.config?.path;
                 if (!path || !tab.config.session) continue;
-                
+
                 const extension = path.split('.').pop().toLowerCase();
                 const skipExtensions = ['png', 'jpg', 'jpeg', 'gif', 'ico', 'pdf', 'zip', 'gz', 'tar', 'exe', 'bin', 'dll'];
                 if (skipExtensions.includes(extension)) continue;
@@ -1128,14 +1135,10 @@ Snippet: ${r.content || r.snippet || ""}`;
 
                     const edits = this.editBuffer[resolvedPath]?.edits || [];
                     const content = this._getCleanContentOfSession(tab.config.session, edits);
-                    if (content && content.toLowerCase().includes(lowercaseQuery)) {
-                        const lines = content.split('\n');
-                        lines.forEach((line, idx) => {
-                            if (line.toLowerCase().includes(lowercaseQuery)) {
-                                matches.push({ path: resolvedPath, line: idx + 1, content: line.trim() });
-                            }
-                        });
-                    }
+                    await this._scanBufferForQuery(content, lowercaseQuery, resolvedPath, matches);
+
+                    // Yield so the browser can paint between dirty-tab scans.
+                    await new Promise(r => setTimeout(r, 0));
                 } catch (e) {
                     // Ignore local search errors or files outside pinned roots
                 }
@@ -1333,6 +1336,35 @@ Snippet: ${r.content || r.snippet || ""}`;
             return lineData.map(ld => ld.text).join('\n') + droppedNote;
         } catch (error) {
             return `Error searching files: ${error.message}`;
+        }
+    }
+
+    /**
+     * Scans the lines of a single buffer for an exact, case-insensitive query
+     * match, appending results to `matches`. The scan is chunked and yields
+     * periodically so a very large dirty buffer cannot stall the main thread
+     * in one synchronous block, and it stops at the 50-match cap.
+     * @param {string} content
+     * @param {string} lowercaseQuery
+     * @param {string} resolvedPath
+     * @param {Array} matches
+     */
+    async _scanBufferForQuery(content, lowercaseQuery, resolvedPath, matches) {
+        if (!content) return;
+
+        const lines = content.split('\n');
+        const CHUNK = 2000; // lines scanned per synchronous slice
+        for (let i = 0; i < lines.length; i += CHUNK) {
+            const end = Math.min(i + CHUNK, lines.length);
+            for (let j = i; j < end; j++) {
+                const line = lines[j];
+                if (line.toLowerCase().includes(lowercaseQuery)) {
+                    matches.push({ path: resolvedPath, line: j + 1, content: line.trim() });
+                    if (matches.length >= 50) return;
+                }
+            }
+            // Yield between chunks to let the browser paint.
+            await new Promise(r => setTimeout(r, 0));
         }
     }
 
