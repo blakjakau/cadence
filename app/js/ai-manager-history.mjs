@@ -3857,6 +3857,10 @@ class AIManagerHistory {
 				if (conversationArea) conversationArea.scrollTop = conversationArea.scrollHeight;
 			}
 
+			// Background compaction mutated + persisted this session; refresh the progress bar for the session
+			// that actually changed (may be non-active). "tokens_updated" is non-broadcast, so no re-save/echo.
+			this.manager._dispatchContextUpdate("tokens_updated", {}, targetSession);
+
 			return true;
 		} catch (e) {
 			console.error("Error during automatic agent cycle compaction:", e); // Safe no-op on failure — the prompt proceeds without compacting.
@@ -4269,6 +4273,12 @@ class AIManagerHistory {
 			if (conversationArea) conversationArea.scrollTop = conversationArea.scrollHeight;
 		}
 
+		// When this span is the terminal render (agent-loop preemption, render:true), the background compaction
+		// just mutated + persisted the session; refresh the progress bar for the session that actually changed
+		// (may be non-active). Cascade callers pass render:false (they render once at the end) so this does not
+		// fire N times. "tokens_updated" is non-broadcast, so no re-save/echo.
+		if (shouldRender) this.manager._dispatchContextUpdate("tokens_updated", {}, targetSession);
+
 		return summaryMessage;
 	}
 
@@ -4369,9 +4379,13 @@ class AIManagerHistory {
 				if (conversationArea) conversationArea.scrollTop = conversationArea.scrollHeight;
 			}
 
+			// Background compaction mutated + persisted this session; refresh the progress bar for the session
+			// that actually changed (may be non-active). "tokens_updated" is non-broadcast, so no re-save/echo.
+			this.manager._dispatchContextUpdate("tokens_updated", {}, targetSession);
+
 			return true;
 		} catch (e) {
-			console.error("Error during background agent cycle compaction:", e);
+			console.error("Error during automatic agent cycle async compaction:", e);
 				// Phase 3.2 — the background (separate-connection) compaction failed. Mark the session so the
 				// agent loop preempts it onto the main connection on its next turn. The seed (if present)
 				// remains as the continuity anchor until the preemption completes the summary and head-splices
