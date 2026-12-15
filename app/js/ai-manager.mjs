@@ -2866,28 +2866,35 @@ isNativeReasoning,
 	 * This now also includes the metadata for workspace and full data for the active session.
 	 * @param {string} type - The type of update (e.g., 'append_user', 'summarize', 'clear', 'settings_change').
 	 * @param {object} [details={}] - Additional details relevant to the update type.
+	 * @param {object} [sessionOverride=null] - Optional session to measure (token estimates + lastModified sync).
+	 *   Background compaction may run against a non-active session; pass it so the progress bar reflects the
+	 *   session that actually just changed. The broadcast / IndexedDB-save / token-count side-channels keep
+	 *   targeting the active session (their existing contract).
 	 */
-	_dispatchContextUpdate(type, details = {}) {
+	_dispatchContextUpdate(type, details = {}, sessionOverride = null) {
 		// Ensure ai, historyManager are available
 		if (!this.ai || !this.historyManager) {
 			console.warn("Attempted to dispatch context update before AI or History Manager was ready.");
 			return;
 		}
 
-		// Calculate tokens based on the active session's messages
-		const estimatedTokensFullHistory = (this.ai.isConfigured() && this.activeSession) ? this.ai.estimateTokens(this.activeSession.messages) : 0;
-		const estimatedWindow = (this.ai.isConfigured() && this.activeSession) ? this.ai.estimateTokens(this.historyManager.prepareMessagesForAI()) : 0;
+		// The session whose token counts we report (the override, if given, else the active session).
+		const targetSession = sessionOverride || this.activeSession;
+
+		// Calculate tokens based on the target session's messages
+		const estimatedTokensFullHistory = (this.ai.isConfigured() && targetSession) ? this.ai.estimateTokens(targetSession.messages) : 0;
+		const estimatedWindow = (this.ai.isConfigured() && targetSession) ? this.ai.estimateTokens(this.historyManager.prepareMessagesForAI(targetSession)) : 0;
 		const maxContextTokens = this.ai.isConfigured() ? this.ai.MAX_CONTEXT_TOKENS : 0;
 
 		const shouldPassSessionData = this.activeSession && type !== "session_deleted" && type !== "session_closed";
 
 		const isSync = !!this.sessionsManager?._isSyncingFromBroadcast;
 
-		// Synchronize activeSession.lastModified into allSessionMetadata before dispatching
-		if (this.activeSession && this.allSessionMetadata) {
-			const activeMeta = this.allSessionMetadata.find(s => s.id === this.activeSession.id);
-			if (activeMeta && this.activeSession.lastModified) {
-				activeMeta.lastModified = Math.max(activeMeta.lastModified || 0, this.activeSession.lastModified);
+		// Synchronize the target session's lastModified into allSessionMetadata before dispatching
+		if (targetSession && this.allSessionMetadata) {
+			const targetMeta = this.allSessionMetadata.find(s => s.id === targetSession.id);
+			if (targetMeta && targetSession.lastModified) {
+				targetMeta.lastModified = Math.max(targetMeta.lastModified || 0, targetSession.lastModified);
 			}
 		}
 
@@ -4722,7 +4729,7 @@ ${priorCycleContext}`;
 					}
 				}
 				this.activeSession.messages.push(modelMessage);
-				this.historyManager.addInteractionToLastUserMessage(userMessage);
+				this.historyManager.addInteractionToLastUserMessage(promptUserMessage);
 				this.activeSession.lastModified = Date.now();
 				await workspaceClient.setSession(this.activeSession.id, this.activeSession);
 

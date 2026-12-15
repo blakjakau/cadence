@@ -11,6 +11,7 @@ import { Agent } from "./agent/agent.mjs"
 import { parseCommandLine, classifyProgram, annotateCommand } from "./util/command-parser.mjs"
 import { buildCullIndex } from "./ai-manager-cull-index.mjs"
 import { shouldInjectScratchpadNudge, buildScratchpadNudgeContent } from "./ai-manager-scratchpad-nudge.mjs"
+import { applyDeterministicTransforms } from "./ai-manager-truncation.mjs"
 export const MAX_RECENT_MESSAGES_TO_PRESERVE = 5
 export const MAX_DIRECT_CYCLE_SUMMARIES = 3
 
@@ -3856,6 +3857,10 @@ class AIManagerHistory {
 				if (conversationArea) conversationArea.scrollTop = conversationArea.scrollHeight;
 			}
 
+			// Background compaction mutated + persisted this session; refresh the progress bar for the session
+			// that actually changed (may be non-active). "tokens_updated" is non-broadcast, so no re-save/echo.
+			this.manager._dispatchContextUpdate("tokens_updated", {}, targetSession);
+
 			return true;
 		} catch (e) {
 			console.error("Error during automatic agent cycle compaction:", e); // Safe no-op on failure — the prompt proceeds without compacting.
@@ -4268,6 +4273,12 @@ class AIManagerHistory {
 			if (conversationArea) conversationArea.scrollTop = conversationArea.scrollHeight;
 		}
 
+		// When this span is the terminal render (agent-loop preemption, render:true), the background compaction
+		// just mutated + persisted the session; refresh the progress bar for the session that actually changed
+		// (may be non-active). Cascade callers pass render:false (they render once at the end) so this does not
+		// fire N times. "tokens_updated" is non-broadcast, so no re-save/echo.
+		if (shouldRender) this.manager._dispatchContextUpdate("tokens_updated", {}, targetSession);
+
 		return summaryMessage;
 	}
 
@@ -4368,9 +4379,13 @@ class AIManagerHistory {
 				if (conversationArea) conversationArea.scrollTop = conversationArea.scrollHeight;
 			}
 
+			// Background compaction mutated + persisted this session; refresh the progress bar for the session
+			// that actually changed (may be non-active). "tokens_updated" is non-broadcast, so no re-save/echo.
+			this.manager._dispatchContextUpdate("tokens_updated", {}, targetSession);
+
 			return true;
 		} catch (e) {
-			console.error("Error during background agent cycle compaction:", e);
+			console.error("Error during automatic agent cycle async compaction:", e);
 				// Phase 3.2 — the background (separate-connection) compaction failed. Mark the session so the
 				// agent loop preempts it onto the main connection on its next turn. The seed (if present)
 				// remains as the continuity anchor until the preemption completes the summary and head-splices
@@ -4583,11 +4598,75 @@ class AIManagerHistory {
 						content: newContent.trim()
 					};
 				}
-				return msg;
+					return msg;
 			}).filter(msg => (msg.content && msg.content.trim() !== "") || (msg.images && msg.images.length > 0));
 		}
 
-		// NEW: Strip redundant full read_file outputs (keeping only the latest read for each file)
+		// ─── Deterministic build-time transformations ────────────────────────────
+		// CoT-4 thought strip + tiered tool-activity truncation, sharing one recent-4
+		// boundary. Implemented as pure, unit-testable functions in
+		// ai-manager-truncation.mjs — see that file for the full rationale (cache
+		// cliff, pairing anchors, idempotency, never-truncate list). Mutates the LOCAL
+		// chatHistory copy; estimateTokens refreshes each mutated turn's local
+		// tokenCount so the window precompute below stays accurate.
+		// Compute the shared recent-4 boundary (and which old reasoning turns still carried a
+		// thought) BEFORE the transform mutates anything. The display map below needs to know
+		// which old turns had a thought pre-strip, because the pure pass replaces the message
+		// with a fresh copy (thought -> "") — without this snapshot we couldn't distinguish a
+		// stripped thought from a turn that was always empty.
+		const isModelTurn = (m) => m && (m.role === "model" || m.type === "model");
+		const modelIdx = [];
+		for (let i = 0; i < chatHistory.length; i++) if (isModelTurn(chatHistory[i])) modelIdx.push(i);
+		const oldCut = modelIdx.length > 4 ? modelIdx[modelIdx.length - 4] : -1;
+		const hadThought = new Set();
+		if (targetSession && this.manager.isKnownReasoningModel(targetSession)) {
+			for (let i = 0; i < oldCut; i++) {
+				const m = chatHistory[i];
+				if (isModelTurn(m) && m.id && m.thought) hadThought.add(m.id);
+			}
+		}
+		applyDeterministicTransforms(chatHistory, {
+			isReasoning: this.manager.isKnownReasoningModel(targetSession),
+			estimateTokens: (msgs) => this.ai.estimateTokens(msgs)
+		});
+		// Transient display map (rebuilt every prepare pass): the POST-transform copies of
+		// exactly the "old" turns the transforms mutated — old model turns whose thought
+		// was stripped / tool-call args collapsed, and any old raw web_fetch tool_response
+		// whose body was truncated. The message renderer computes each chip from the persisted
+		// original AND this copy, so only the pieces the transforms actually shrank (tool-args,
+		// thought, raw response) render as a compact [current/original]; unchanged pieces
+		// (content prose, tool result) stay a plain number. Rebuilt each pass so it tracks the
+		// moving recent-4 boundary. Attached to the session only for this render — never persisted.
+		if (targetSession) {
+			const displayTokens = {};
+						const webFetchMarker = "[content omitted — re-fetch URL if needed]";
+			for (let i = 0; i < chatHistory.length; i++) {
+				if (i >= oldCut) break;
+				const m = chatHistory[i];
+				if (!m.id || !isModelTurn(m)) continue;
+				const collapsed = (m.toolCalls || []).some(tc => {
+					const co = tc.functionCall || tc;
+					const args = co.args || co.arguments;
+					return args && (args.collapsed === true || args.search === "[collapsed]" || args.content === "[content omitted — file on disk, re-read if needed]");
+				});
+				if (collapsed) {
+					displayTokens[m.id] = m;
+					const next = chatHistory[i + 1];
+					if (next && next.id && next.type === "tool_response" && typeof next.content === "string" && next.content.includes(webFetchMarker)) displayTokens[next.id] = next;
+					continue;
+				}
+				// Old model turn with no tool args to collapse: only CoT-4 (reasoning models)
+				// shrinks it. The pure pass replaces chatHistory[i] with a fresh copy after
+				// stripping, so m.thought is "" here only if it was stripped this build.
+				if (hadThought.has(m.id)) displayTokens[m.id] = m;
+			}
+			targetSession._displayTokens = displayTokens;
+		}
+
+		// NEW: Strip redundant full read_file outputs (keeping only the latest read for each file).
+		// Permanent last-read tier: a read is collapsed once a LATER read of the same path exists.
+		// This keys on a moving "latest read" pointer, so re-reading a file invalidates the cache
+		// prefix by one turn (accepted, bounded). Runs before windowing; rewrites the LOCAL copy.
 		const fullReads = [];
 		for (let msgIdx = 0; msgIdx < chatHistory.length; msgIdx++) {
 			const msg = chatHistory[msgIdx];

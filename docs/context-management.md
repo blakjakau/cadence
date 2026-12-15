@@ -37,6 +37,59 @@ Two important reconstruction facts:
 - **The reconstruction drops `.id` fields.** The dialogue array that is windowed and cull-indexed is the *persisted* `chatHistory`/`dialogueHistory` (which still carries stable `id`s). The final `contextForAI` sent to the model does not. This is why the cull index is built over the *culleable dialogue* array, **not** over `contextForAI` (see §5).
 - **Evergreen turns are prepended, not hoisted-to-end.** The scratchpad and plan/tasks are *prepended* as leading system turns, not appended at the end. Only the *nudge* is appended at the tail.
 
+### Deterministic build-time transformations
+
+Before the token-bounded dialogue window is cut, `prepareMessagesForAI` runs a set of
+**pure, deterministic, build-time transformations** (in `ai-manager-truncation.mjs`, via
+`applyDeterministicTransforms`) over the **local** `chatHistory` copy. They mutate the
+outgoing bytes only; the persisted `session.messages` is never touched. Because they are
+pure functions of the persisted history, an identical history yields identical outgoing
+bytes, so the passes are **cache-neutral on rebuild** (no extra invalidation once they fire).
+
+Two passes share a single **recent-4 boundary**: the most recent four *model* turns (by
+array position) are *recent*; everything before the fourth-from-last model turn is *old*.
+Keying both passes on the same boundary means the outgoing prefix shifts by at most one
+turn per cycle as the pointer advances, i.e. **one bounded, accepted cache invalidation
+cliff per cycle** (a moving-pointer design, not cliff-free).
+
+- **CoT-4 thought strip** (reasoning models only). An *old* model turn's `thought` is set
+  to `""` so it is not re-sent. The model's visible `content` (its conclusions) always
+  survives. Non-reasoning models already strip XML thoughts upstream and are unaffected.
+- **Tiered tool-activity truncation** (any model). An *old* turn's tool activity is
+  collapsed **by tool**, targeting the *call arguments* (where the real token cost lives):
+  - `create_file` - keep `path`; the `content` body becomes
+    `[content omitted - file on disk, re-read if needed]`.
+  - `edit_file` - keep `path`; each `search`/`replace` (and `edits[].search/replace`)
+    becomes `[collapsed]`.
+  - `web_fetch` (raw / `no_summary` only) - the *response* body is unbounded, so it is
+    collapsed to `[content omitted - re-fetch URL if needed]`. Summary/line fetches are
+    already bounded by the tool and are left alone.
+  - `read_file` - **not** handled here; the pre-existing *last-read dedup* (a permanent
+    tier keyed on a moving "latest read" pointer, with an accepted one-turn cliff) is
+    unchanged and runs after these passes.
+  - `search_files` - already self-capped by the tool; no second collapse (avoids
+    double-mangling).
+- **Never touched:** `run_command` output, `user` turns, and model prose (`content`).
+
+**Pairing anchors survive.** Collapsing a `tool_calls[].arguments` keeps the call `id` and
+`name` intact, so the `tool_response` reference still resolves. Truncating the *input* is
+legitimate: the model does not need its own prior create/edit content echoed back (it is
+re-derivable from disk). Call arguments are handled whether they are already-parsed
+objects or raw JSON strings.
+
+**Token-count bookkeeping.** Each mutated turn's *local* `tokenCount` is re-estimated after
+the pass so the downstream window precompute (`msgTokenCounts`) stays accurate. This
+improves on the pre-existing read-file dedup, which leaves `tokenCount` stale. Persisted
+`tokenCount`s are untouched.
+
+**Per-turn savings chip.** Each build records a transient `session._displayTokens` map
+(`id -> {original, current}`) for the turns these passes actually shrank (original captured
+from the persisted copy, current re-estimated post-pass). The message renderer draws those
+turns' output-token tag as `current/original` (e.g. `812/2401`) so the per-turn reduction is
+visible in the UI. The map is rebuilt on every `prepareMessagesForAI` pass, so it never
+becomes stale - it always reflects what the *current* pass is actually sending. Turns that
+weren't shrunk (and all non-reasoning turns) render the plain single-number tag as before.
+
 ### Dead code note
 `MAX_RECENT_MESSAGES_TO_PRESERVE = 5` (`ai-manager-history.mjs:14`) is **exported but unused**. The sliding window is **token-driven, not count-driven** — it never preserves "the last 5 messages." The exported constant is a vestige of an earlier count-based design and is imported in `ai-manager.mjs` but not referenced by any windowing logic.
 
@@ -236,10 +289,11 @@ The effect: sub-agents operate on **isolated, focused contexts** with no access 
 | Concern | File(s) |
 |---|---|
 | Sliding window, `checkCycleCompactionTrigger`, `autoCompactAgentCycle(Async)`, `_compactCycleSpan`, `_archiveCycleSpan`, `_buildCompactedHistoryMarkdown`, `prepareMessagesForAI`, `performSummarization`, nudge wiring | `app/js/ai-manager-history.mjs` |
+| Deterministic build-time transforms (`applyDeterministicTransforms`: CoT-4 strip, tiered tool-activity truncation, shared recent-4 boundary, `session._displayTokens` chip map) | `app/js/ai-manager-truncation.mjs` |
 | Pure cull-index contract (`CULLEABLE_TYPES`, `buildCullIndex`, `resolveCullTarget`, `isNonEmptyModelTurn`) | `app/js/ai-manager-cull-index.mjs` |
 | Pure scratchpad-nudge gate (`shouldInjectScratchpadNudge`, `hasScratchpadWriteInWindow`, `buildScratchpadNudgeContent`) | `app/js/ai-manager-scratchpad-nudge.mjs` |
 | Prompt gate (agent vs. standard), compaction-connection selection, summarizer budget, `_hasSeparateCompactionConnection` | `app/js/ai-manager.mjs` |
 | Agent-loop preemption (Phase 3.3, 90 s timeout, seed handling) | `app/js/agent/agent.mjs` |
 | Tool dispatch (`cull_history`, `scratchpad_write`/`clear`, `createSubAgent`), `subAgentToolsList`, `getToolsForSession` | `app/js/agent/agent-tools.mjs`, `app/js/ai-manager-tools-schema.mjs` |
 | Context Pruning prompt section, sub-agent prompt | `app/js/ai-manager-agent-prompt.mjs` |
-| Runtime verification | `tests/test-cull-history.mjs`, `tests/test-scratchpad-nudge.mjs` |
+| Runtime verification | `tests/test-cull-history.mjs`, `tests/test-scratchpad-nudge.mjs`, `tests/test-truncation.mjs` |
