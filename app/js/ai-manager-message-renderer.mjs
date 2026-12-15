@@ -1449,43 +1449,82 @@ export default class AIManagerMessageRenderer {
     getModelTurnTokens(content, message = null, session = null) {
         if (!message) return "";
 
-        let outputTokens = 0;
-        let thoughtTokens = 0;
         const activeAI = this.aiManager.ai;
+        const srcSession = session || this.aiManager.activeSession;
+        // Post-transform message copies stashed by prepareMessagesForAI (rebuilt each
+        // pass). Keyed by message id: the "old" model turns whose tool-call args were
+        // collapsed / thought stripped, and any old raw web_fetch tool_response whose
+        // body was truncated. Used to render a [current/original] chip on exactly the
+        // piece each turn actually shrank (output, thought, or tool result).
+        const displayMap = srcSession?._displayTokens || null;
+
+        // Output tokens = the model's own message content + any tool-call arguments
+        // (the cost lives in the call args). Same computation for original and copy.
+        const outTokensOf = (msg) => {
+            if (!msg) return 0;
+            if (activeAI) {
+                let fullOutputText = msg.content || "";
+                if (msg.toolCalls && msg.toolCalls.length > 0) {
+                    for (const tc of msg.toolCalls) {
+                        const callObj = tc.functionCall || tc;
+                        const tcText = `${callObj.name || ""}: ${JSON.stringify(callObj.args || callObj.arguments || {})}`;
+                        if (!fullOutputText.includes(tcText)) fullOutputText += "\n" + tcText;
+                    }
+                }
+                return activeAI.estimateTokens([{ role: 'assistant', content: fullOutputText }]);
+            }
+            return typeof msg.tokenCount === 'number' ? msg.tokenCount : 0;
+        };
+        const thoughtTokensOf = (msg) => {
+            if (msg && msg.thought && activeAI) {
+                return activeAI.estimateTokens([{ role: 'assistant', content: msg.thought }]);
+            }
+            return 0;
+        };
+        const responseTokensOf = (msg) => {
+            if (!msg) return null;
+            if (typeof msg.tokenCount === 'number') return msg.tokenCount;
+            if (activeAI) return activeAI.estimateTokens([msg]);
+            return null;
+        };
+
+        // The original (persisted) values.
+        let outputTokens = 0;
         if (activeAI) {
             let fullOutputText = content || message.content || "";
             if (message.toolCalls && message.toolCalls.length > 0) {
                 for (const tc of message.toolCalls) {
                     const callObj = tc.functionCall || tc;
                     const tcText = `${callObj.name || ""}: ${JSON.stringify(callObj.args || callObj.arguments || {})}`;
-                    if (!fullOutputText.includes(tcText)) {
-                        fullOutputText += "\n" + tcText;
-                    }
+                    if (!fullOutputText.includes(tcText)) fullOutputText += "\n" + tcText;
                 }
             }
             outputTokens = activeAI.estimateTokens([{ role: 'assistant', content: fullOutputText }]);
-            if (message.thought) {
-                thoughtTokens = activeAI.estimateTokens([{ role: 'assistant', content: message.thought }]);
-            }
         } else if (typeof message.tokenCount === 'number') {
             outputTokens = message.tokenCount;
         }
+        let thoughtTokens = thoughtTokensOf(message);
 
+        // The matching tool_response (original) + its post-transform copy, if any.
         let inputTokens = null;
-        const srcSession = session || this.aiManager.activeSession;
+        let nextOriginal = null;
         if (srcSession && srcSession.messages) {
             const index = srcSession.messages.findIndex(m => m.id === message.id);
             if (index !== -1 && index + 1 < srcSession.messages.length) {
                 const nextMessage = srcSession.messages[index + 1];
                 if (nextMessage && nextMessage.type === "tool_response") {
-                    if (typeof nextMessage.tokenCount === 'number') {
-                        inputTokens = nextMessage.tokenCount;
-                    } else if (activeAI) {
-                        inputTokens = activeAI.estimateTokens([nextMessage]);
-                    }
+                    nextOriginal = nextMessage;
+                    inputTokens = responseTokensOf(nextMessage);
                 }
             }
         }
+
+        // Post-transform copies (the pieces the deterministic passes actually shrank).
+        const displayModel = displayMap && message?.id ? displayMap[message.id] : null;
+        const displayResp = displayMap && nextOriginal?.id ? displayMap[nextOriginal.id] : null;
+        const currentOut = displayModel ? outTokensOf(displayModel) : outputTokens;
+        const currentCot = displayModel ? thoughtTokensOf(displayModel) : thoughtTokens;
+        const currentIn = displayResp ? responseTokensOf(displayResp) : inputTokens;
 
         const getTokenColorClass = (tokens) => {
             if (tokens >= 3000) return "tag-red";
@@ -1493,17 +1532,23 @@ export default class AIManagerMessageRenderer {
             if (tokens >= 1000) return "tag-yellow";
             return "tag-blue";
         };
+        // Compact [current/original] chip when a transform shrank this piece, else a
+        // plain number. Color is keyed on the (smaller) current value.
+        const chip = (current, original, baseClass, label) => {
+            const color = getTokenColorClass(current);
+            if (original > 0 && current < original) {
+                return `<span class="token-count-tag ${baseClass ? baseClass + " " : ""}${color}" title="${label}: ${current} (originally ${original}; saved ${original - current} via deterministic transforms)">${current}<span class="token-count-orig">/${original}</span></span>`;
+            }
+            return `<span class="token-count-tag ${baseClass ? baseClass + " " : ""}${color}" title="${label}: ${current}">${current}</span>`;
+        };
 
-        const outClass = getTokenColorClass(outputTokens);
-        const outTag = `<span class="token-count-tag ${outClass}" title="Output tokens: ${outputTokens}">${outputTokens}</span>`;
-
-        const cotTag = thoughtTokens > 0
-            ? `<span class="token-count-tag tag-purple" title="Chain-of-thought tokens: ${thoughtTokens}">${thoughtTokens}</span><span class="turn-tokens-sep">|</span>`
+        const outTag = chip(currentOut, outputTokens, "", "Output tokens");
+        const cotTag = thoughtTokens > 0 || currentCot > 0
+            ? `${chip(currentCot, thoughtTokens, "tag-purple", "Chain-of-thought tokens")}<span class="turn-tokens-sep">|</span>`
             : "";
 
-        if (inputTokens !== null) {
-            const inClass = getTokenColorClass(inputTokens);
-            const inTag = `<span class="token-count-tag ${inClass}" title="Tool result input tokens: ${inputTokens}">${inputTokens}</span>`;
+        if (inputTokens !== null || currentIn !== null) {
+            const inTag = chip(currentIn ?? inputTokens, inputTokens ?? currentIn, "", "Tool result input tokens");
             return `${inTag}<span class="turn-tokens-sep">|</span>${cotTag}${outTag}`;
         }
 

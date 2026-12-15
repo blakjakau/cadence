@@ -312,7 +312,7 @@
     margin-bottom: 8px;
     width: fit-content;
     max-width: 85%;
-    display: flex;
+    /*display:flex;*/
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
@@ -945,6 +945,14 @@
     background: rgba(139, 92, 246, 0.15);
     color: #8b5cf6;
     border-color: rgba(139, 92, 246, 0.25);
+}
+
+/* The "/original" suffix on a token-count-tag when deterministic build-time
+   transforms (CoT-4 strip + tiered tool-activity truncation) shrank a turn.
+   Dimmer than the primary number; hover the tag for the exact saved count. */
+.model-turn-header .token-count-orig {
+    opacity: 0.55;
+    font-size: 0.85em;
 }
 
 .model-turn-header .replay-turn-btn,

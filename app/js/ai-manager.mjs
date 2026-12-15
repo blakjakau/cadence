@@ -4722,7 +4722,7 @@ ${priorCycleContext}`;
 					}
 				}
 				this.activeSession.messages.push(modelMessage);
-				this.historyManager.addInteractionToLastUserMessage(userMessage);
+				this.historyManager.addInteractionToLastUserMessage(promptUserMessage);
 				this.activeSession.lastModified = Date.now();
 				await workspaceClient.setSession(this.activeSession.id, this.activeSession);
 
