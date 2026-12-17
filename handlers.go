@@ -125,6 +125,8 @@ type wsMessage struct {
 	Rows     int    `json:"rows,omitempty"`     // Used by client for "resize"
 	Hostname string `json:"hostname,omitempty"` // Used by server for "terminalInfo"
 	Cwd      string `json:"cwd,omitempty"`      // Used by server for "terminalInfo"
+	SessionKey string `json:"sessionKey,omitempty"` // stable PTY session key (re-attach / split-to-window)
+	Name       string `json:"name,omitempty"`       // user-assigned tab name ("rename" / "terminalInfo")
 
 	// Sandbox fields (server → client, "terminalInfo").
 	Sandbox        string   `json:"sandbox,omitempty"`        // "native"|"bwrap"|"off"|"unavailable"|"unsupported"
@@ -324,38 +326,30 @@ func checkRemoteRequestAuthorization(r *http.Request) bool {
 	return false
 }
 
-// writePump pumps messages from the PTY to the websocket connection.
-func writePump(ws *websocket.Conn, ptmx io.ReadCloser, sessionID int32) {
+// writePump pumps messages from this subscriber's output channel to the
+// websocket connection. The channel is closed by the registry when the PTY
+// exits or is reaped, which ends the pump (and closes the WS).
+func writePump(ws *websocket.Conn, ch chan []byte, sessionID int32) {
 	defer ws.Close()
-	buffer := make([]byte, 4096)
-	for {
-		n, err := ptmx.Read(buffer)
-		if err != nil {
-			// If the PTY process has exited, this read will eventually return an error like EOF.
-			// We close the websocket when that happens.
-			// This usually means the PTY process has exited.
-			return
-		}
+	for data := range ch {
 		// Use BinaryMessage to safely transmit raw PTY output, which may contain
 		// non-UTF-8 bytes (e.g. from vim, specialized escape sequences, etc).
 		// TextMessage requires strictly valid UTF-8, which the browser enforces,
 		// causing connection drops on invalid sequences.
-		if err := ws.WriteMessage(websocket.BinaryMessage, buffer[:n]); err != nil {
+		if err := ws.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			// The WS is gone; the reader loop (readPump) will detect the close and
+			// detach this subscriber.
 			return
 		}
 	}
 }
 
-// readPump pumps messages from the websocket connection to the PTY.
-// resize is this session's own resize closure (per-session, no global race).
-func readPump(ws *websocket.Conn, ptmx io.Writer, proc *ptyProcess, sessionID int32, resize func(cols, rows int)) {
-
-	defer func() {
-		ws.Close()
-		if proc != nil && proc.Kill != nil {
-			proc.Kill()
-		}
-	}()
+// readPump pumps messages from the websocket connection to the PTY session.
+// It is the per-subscriber input pump: raw keystrokes and JSON control messages
+// (resize/data) are forwarded to the shared ptySession. It does NOT kill the
+// PTY on close — the registry's idle reaper owns teardown.
+func readPump(ws *websocket.Conn, sess *ptySession, sessionID int32) {
+	defer ws.Close()
 
 	for {
 		messageType, p, err := ws.ReadMessage()
@@ -370,19 +364,46 @@ func readPump(ws *websocket.Conn, ptmx io.Writer, proc *ptyProcess, sessionID in
 			// Try parsing as JSON control message first
 			var msg wsMessage
 			if err := json.Unmarshal(p, &msg); err == nil && msg.Type != "" {
-				switch msg.Type {
-				case "resize":
-					if resize != nil {
-						resize(msg.Cols, msg.Rows)
-					}
-				case "data":
-					ptmx.Write([]byte(msg.Content))
+			switch msg.Type {
+			case "resize":
+				if sess.resize != nil {
+					sess.resize(msg.Cols, msg.Rows)
 				}
+			case "data":
+				sess.ptmx.Write([]byte(msg.Content))
+			case "close":
+				// Explicit close request from the client (tab closed manually).
+				// If this is the last subscriber, the PTY is killed immediately
+				// instead of waiting for the idle timeout.
+				atomic.StoreInt32(&sess.forceClose, 1)
+			case "rename":
+				// User renamed the terminal tab; persist the name on the session
+				// so late joiners (re-attach, split-to-window) see it.
+				sess.mu.Lock()
+				sess.info.Name = msg.Content
+				sess.mu.Unlock()
+			case "cwd":
+				// Shell reported a directory change (OSC 9;9); update the
+				// registry so other windows and /api/pty-sessions see the live path.
+				// Content is "hostname|path" or just "path" (backward compat).
+				raw := msg.Content
+				pipeIdx := strings.Index(raw, "|")
+				if pipeIdx > 0 {
+					sess.mu.Lock()
+					sess.info.Hostname = raw[:pipeIdx]
+					sess.info.Cwd = raw[pipeIdx+1:]
+					sess.mu.Unlock()
+				} else {
+					sess.mu.Lock()
+					sess.info.Cwd = raw
+					sess.mu.Unlock()
+				}
+			}
 				continue
 			}
 
 			// Direct raw stream data sent from terminal clients or agent tools
-			ptmx.Write(p)
+			sess.ptmx.Write(p)
 		}
 	}
 }
@@ -609,25 +630,7 @@ func terminalServer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Use our new platform-agnostic function to start the PTY.
-	var resizeFunc func(cols, rows int)
-	var ptmx io.ReadWriteCloser
-	var ptyCmd *ptyProcess
-	if sbxHandle != nil && sbxHandle.Master != nil {
-		// Sandboxed: the handle carries the pty master + in-ns process.
-		ptmx = sbxHandle.Master
-		ptyCmd = &ptyProcess{Pid: sbxHandle.Pid, Kill: sbxHandle.Kill}
-		resizeFunc = sbxHandle.Resize
-	} else {
-		var startErr error
-		ptmx, ptyCmd, resizeFunc, startErr = startPty(shell, startDir, customPrompt, nil)
-		if startErr != nil {
-			log.Printf("ERROR: Failed to start PTY for session #%d: %v", sessionID, startErr)
-			return
-		}
-	}
-	defer ptmx.Close()
-
+	// Build the terminal info message (shared between create and attach paths).
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 
 	// Get hostname
@@ -640,7 +643,6 @@ func terminalServer(w http.ResponseWriter, r *http.Request) {
 	// The initial working directory of the PTY process (which was set to startDir)
 	initialCwd := startDir
 
-	// Send initial terminal info to the client
 	infoMsg := wsMessage{
 		Type:          "terminalInfo",
 		Hostname:      hostname,
@@ -655,32 +657,79 @@ func terminalServer(w http.ResponseWriter, r *http.Request) {
 		infoMsg.SandboxRoots = sbxHandle.Roots
 		infoMsg.SandboxProfile = sbxHandle.ShellProfile
 	}
-	ws.WriteJSON(infoMsg) // Ignore error, best effort to send initial info
+
+	// --- Create-or-attach the PTY session via the registry ---
+	// The PTY lifecycle is now owned by the global registry, NOT this WS. A
+	// connection that sends `attach=<key>` joins an existing session (fan-out);
+	// otherwise a fresh session is created. When the last subscriber detaches,
+	// an idle timer reaps the PTY (so a lone connection behaves as before).
+	attachKey := query.Get("attach")
+	var sess *ptySession
+	var sub chan []byte
+	var scrollback []byte
+	if attachKey != "" {
+		sess = ptyRegistry.attach(attachKey)
+		if sess == nil {
+			log.Printf("session #%d: attach to unknown key %q failed", sessionID, attachKey)
+			ws.WriteJSON(wsMessage{Type: "error", Content: "attach failed: unknown session"})
+			return
+		}
+		sub, scrollback = sess.attach()
+		infoMsg = sess.info // authoritative info from the owning session
+	} else {
+		var ptmx io.ReadWriteCloser
+		var ptyCmd *ptyProcess
+		var resizeFunc func(cols, rows int)
+		if sbxHandle != nil && sbxHandle.Master != nil {
+			// Sandboxed: the handle carries the pty master + in-ns process.
+			ptmx = sbxHandle.Master
+			ptyCmd = &ptyProcess{Pid: sbxHandle.Pid, Kill: sbxHandle.Kill}
+			resizeFunc = sbxHandle.Resize
+		} else {
+			var startErr error
+			ptmx, ptyCmd, resizeFunc, startErr = startPty(shell, startDir, customPrompt, nil)
+			if startErr != nil {
+				log.Printf("ERROR: Failed to start PTY for session #%d: %v", sessionID, startErr)
+				return
+			}
+		}
+		sess = ptyRegistry.create(&ptySpec{
+			ptmx:        ptmx,
+			ptyCmd:      ptyCmd,
+			resize:      resizeFunc,
+			sbx:         sbxHandle,
+			owner:       sandboxOwner,
+			ownerSticky: sandboxOwnerSticky,
+			info:        infoMsg,
+		})
+		sub, scrollback = sess.attach()
+	}
+	infoMsg.SessionKey = sess.key
+	ws.WriteJSON(infoMsg) // best-effort initial info (carries SessionKey for persistence)
+	if scrollback != nil {
+		// Late joiner: send the recent output tail so the UI can render it
+		// WITHOUT clearing (the client skips term.reset() when attached).
+		// Sent as a BinaryMessage (like live output) so raw/non-UTF-8 bytes
+		// survive intact; the client's binary handler renders it verbatim.
+		ws.WriteMessage(websocket.BinaryMessage, scrollback)
+	}
 
 	pid := -1 // Default to -1 if process info is not available (e.g., on Windows)
-	if ptyCmd != nil {
-		pid = ptyCmd.Pid
+	if sess.ptyCmd != nil {
+		pid = sess.ptyCmd.Pid
 	}
-	log.Printf("[%s] Client #%d (PID: %d, sandbox: %s) connected (active: %d)", timestamp, sessionID, pid, sbxStatus, activeConnections)
-	defer log.Printf("[%s] Client #%d (PID: %d) disconnected (active: %d)", time.Now().UTC().Format(time.RFC3339), sessionID, pid, activeConnections)
-	// Start a goroutine to wait for the PTY process to exit. When it exits,
-	// we close the WebSocket connection. This is crucial for reliably
-	// handling the "exit" command from within the shell, especially on Windows.
-	if ptyCmd != nil && ptyCmd.Wait != nil {
-		go func() {
-			ptyCmd.Wait()
-			ws.Close()
-		}()
-	}
-	go writePump(ws, ptmx, sessionID)
-	readPump(ws, ptmx, ptyCmd, sessionID, resizeFunc)
+	log.Printf("[%s] Client #%d (PID: %d, sandbox: %s, key: %s) connected (active: %d)", timestamp, sessionID, pid, infoMsg.Sandbox, sess.key, activeConnections)
+	defer log.Printf("[%s] Client #%d (PID: %d, key: %s) disconnected (active: %d)", time.Now().UTC().Format(time.RFC3339), sessionID, pid, sess.key, activeConnections)
 
-	// Release the transient (terminal) sandbox owner now that this connection
-	// has closed. Sticky (agent session) owners are released only via an
-	// explicit `sandbox_release=1` handshake when the session is destroyed.
-	if sandboxOwner != "" && !sandboxOwnerSticky {
-		releaseOwner(sandboxOwner)
-	}
+	// `sub` is this connection's fan-out channel (created above). When the
+	// shell exits, the reader tears the session down and closes all subscriber
+	// channels; the write pump then observes EOF and closes this WS.
+	go writePump(ws, sub, sessionID)
+	readPump(ws, sess, sessionID)
+	// Detach on close (NOT kill). The registry's idle timer reaps the PTY once
+	// no subscribers remain. Transient (terminal) sandbox owners are released
+	// by the reaper; sticky (agent) owners are released via `sandbox_release=1`.
+	sess.detach(sub)
 }
 
 // upcheckHandler provides a simple health check endpoint.
@@ -699,4 +748,12 @@ func upcheckHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+// ptySessionsHandler lists every live PTY session in the registry. Used by the
+// terminal empty-state UI so a window with zero tabs can still show (and
+// re-attach to) sessions owned by other windows.
+func ptySessionsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(ptyRegistry.list())
 }

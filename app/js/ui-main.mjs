@@ -327,7 +327,9 @@ iconTabBar = new IconTabBar();
 		// Ensure aiManagerPanel exists for aiManager to append its UI
 		// aiManager.panel is set here for the first time
 		const aiManagerPanel = new SidebarPanel();
-		aiManager.init(aiManagerPanel)
+		if (!document.body.classList.contains("terminal-standalone")) {
+			aiManager.init(aiManagerPanel)
+		}
 		// as we need global app/workspace config loaded before aiManager fully initializes.
 		// So this append happens here, but init() is external.
 
@@ -1873,7 +1875,7 @@ iconTabBar = new IconTabBar();
 			const prefersDarkMode = window.matchMedia('(prefers-color-scheme: dark)');
 
 			// Apply the darkmode class to the body based on app.darkmode setting
-			if (app.darkmode === 'dark' || (app.darkmode === 'system' && prefersDarkMode.matches)) {
+			if (window.app.darkmode === 'dark' || (window.app.darkmode === 'system' && prefersDarkMode.matches)) {
 				document.body.classList.add("darkmode");
 				darkmodeSelect.icon = "dark_mode";
 			} else {
@@ -1882,7 +1884,7 @@ iconTabBar = new IconTabBar();
 			}
 
 			// Set the 'done' icon for the currently selected mode in the menu
-			const selectedMenuItem = darkmodeMenu.querySelector(`[args='${app.darkmode}']`);
+			const selectedMenuItem = darkmodeMenu.querySelector(`[args='${window.app.darkmode}']`);
 			if (selectedMenuItem) {
 				selectedMenuItem.icon = "done";
 			}
