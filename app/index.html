@@ -251,6 +251,12 @@
 		<ui-menu-item command="info" icon="info">File Info</ui-menu-item>
 	</ui-menu>
 
+	<ui-menu id="terminal_tab_context" onclick="(e)=>{ const tm=window.terminalManager; if(!tm) return; if(e==='rename'){ tm._ctxRename(); } else if(e==='open_in_new_window'){ tm._ctxOpenInNewWindow(); } else if(typeof e==='string' && e.startsWith('attach_to:')){ tm._ctxAttachTo(e.slice(10)); } }">
+	</ui-menu>
+
+	<ui-menu id="new_terminal_context" onclick="(e)=>{ const tm=window.terminalManager; if(!tm) return; tm._handleNewTerminalCommand(e); }">
+	</ui-menu>
+
 	<ui-menu id="ai_tab_context" onclick="(e)=>console.log(e)">
 		<ui-menu-item command="rename" icon="edit">Rename</ui-menu-item>
 		<ui-menu-item command="copy" icon="arrow_split">Fork</ui-menu-item>

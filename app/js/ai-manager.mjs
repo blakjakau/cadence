@@ -2834,6 +2834,20 @@ isNativeReasoning,
 		const tm = window.terminalManager;
 		if (!tm) return;
 
+		// If a standalone terminal window is open, route the terminal there instead.
+		const sync = window.terminalSync;
+		if (sync && sync.hasStandalone()) {
+			sync.openInStandaloneWindow(dir).then(routed => {
+				if (!routed) {
+					// No standalone answered; fall back to the panel.
+					if (window.ui?.toggleDrawer) window.ui.toggleDrawer(true);
+					tm._pendingDir = dir;
+					tm.createNewTerminalSession();
+				}
+			});
+			return;
+		}
+
 		// Open the terminal drawer so the new terminal is visible
 		if (window.ui?.toggleDrawer) window.ui.toggleDrawer(true);
 

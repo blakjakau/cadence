@@ -20,6 +20,7 @@ import conduitClient from "./conduit-client.mjs?v=1778190000000"
 import syntaxValidator from "./syntax-validator.mjs"
 import aiManager from "./ai-manager.mjs"
 import remoteService from "./remote-service.mjs"
+import terminalSync from "./terminal-sync.mjs"
 
 function updateIndexerStatus(data) {
 	const el = document.getElementById('indexer_status');
@@ -132,10 +133,42 @@ function safeString(string) {
 	return string.replace(/\ /g, "-").replace(/[^A-Za-z0-9\-]/g, "")
 }
 
+if (terminalSync.isStandalone) {
+	document.body.classList.add("terminal-standalone")
+}
 ui.create()
 window.ui = ui
 window.modal = Modal // Assign the singleton instance
-remoteService.init(aiManager)
+window.terminalSync = terminalSync
+if (terminalSync.isStandalone) {
+	// Prevent AI session state from leaking back to the original window via
+	// BroadcastChannel. The AI manager singleton is created at import time;
+	// closing its channel here stops any cross-window AI sync.
+	try {
+		const sm = aiManager.sessionsManager
+		if (sm?.broadcastChannel) {
+			sm.broadcastChannel.close()
+			sm.broadcastChannel = null
+		}
+	} catch (e) { /* ignore */ }
+} else {
+	remoteService.init(aiManager)
+}
+
+// Phase 2: boot an attach if the URL carries `?attach=<ptyKey>` (split-to-window
+// / reload-recover). The terminal manager joins the existing PTY and the backend
+// streams its scrollback ring, so the shell state survives the new window.
+{
+	const attachKey = new URLSearchParams(location.search).get("attach")
+	const isStandalone = terminalSync.isStandalone
+	if (attachKey && window.terminalManager?.bootAttach) {
+		window.terminalManager.bootAttach(attachKey)
+	}
+	if (isStandalone) {
+		const dr = document.getElementById("drawer")
+		if (dr) { dr.style.top = "0"; dr.style.height = "100%"; dr.style.bottom = "0" }
+	}
+}
 window.code = {
 	version: (() => {
 		const last = "0.8.0"
@@ -2728,6 +2761,19 @@ fileMenu.click = folderMenu.click = topfolderMenu.click = async (action) => {
 				}
 				const tm = window.terminalManager
 				if (!tm) break
+				// If a standalone terminal window is open, route the terminal there
+				// instead of the in-app panel. Fall back to the panel if none answers.
+				const sync = window.terminalSync
+				if (sync && sync.hasStandalone()) {
+					sync.openInStandaloneWindow(dir).then(routed => {
+						if (!routed) {
+							if (ui.toggleDrawer) ui.toggleDrawer(true)
+							tm._pendingDir = dir
+							tm.createNewTerminalSession()
+						}
+					})
+					break
+				}
 				if (ui.toggleDrawer) ui.toggleDrawer(true)
 				tm._pendingDir = dir
 				tm.createNewTerminalSession()
@@ -4515,6 +4561,10 @@ setTimeout(async () => {
 		app.workspace = stored?.workspace || "default"
 		app.workspaces = stored?.workspaces || [app.workspace]
 		app.aiConfig = stored?.aiConfig || {}
+
+		// Standalone terminal window: keep only conduit/port config (done above),
+		// skip workspace load, AI config, file list, and sidebar setup.
+		if (terminalSync.isStandalone) return
 
 		if (app.workspace) {
 			openWorkspace(app.workspace)

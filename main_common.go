@@ -123,6 +123,7 @@ func runCadenceServer(block bool) {
 func createServerMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/terminal", terminalServer)
+	mux.HandleFunc("/api/pty-sessions", ptySessionsHandler)
 	mux.HandleFunc("/ws/remote", remoteServer)
 	mux.HandleFunc("/remote-client", remoteClientPageHandler)
 	mux.HandleFunc("/remote", remoteClientPageHandler)

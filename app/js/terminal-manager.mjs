@@ -6,6 +6,7 @@ import { TabBar } from "./elements/tabbar.mjs";
 import { SettingsPanel } from "./elements/settings-panel.mjs";
 import { TabItem } from "./elements/tabitem.mjs";
 import { Modal } from './elements/modal.mjs'; // Import Modal
+import terminalSync from './terminal-sync.mjs';
 
 // The URL for the backend WebSocket server
 const CONDUIT_RELEASE_TAG = "v0.0.11";
@@ -88,13 +89,17 @@ class TerminalManager {
 		this.sessionTabBar.classList.add("tabs-inverted");
 		this.sessionTabBar.exclusiveDropType = "terminal-tab";
 		this.sessionTabBar.click = (e) => this.switchTerminalSession(e.tab.config.id);
-		this.sessionTabBar.close = (e) => this.deleteTerminalSession(e.tab.config.id, e.tab);
+		this.sessionTabBar.close = (e) => this.deleteTerminalSession(e.tab.config.id, e.tab, { sendClose: true });
+		this.sessionTabBar.context = (e) => this._showTerminalTabContextMenu(e);
 
-		// Button to create a new terminal session
+		// Button to create a new terminal session — left/right click shows a
+		// dynamic context menu listing all live PTY sessions (attachable) plus
+		// a "New Terminal" item.
 		const newTerminalButton = new Button(""); // No text
 		newTerminalButton.icon = "add_circle";
 		newTerminalButton.classList.add("new-terminal-button");
-		newTerminalButton.onclick = () => this.createNewTerminalSession();
+		newTerminalButton.onclick = (e) => this._showNewTerminalContextMenu(e);
+		newTerminalButton.oncontextmenu = (e) => { e.preventDefault(); this._showNewTerminalContextMenu(e); };
 		newTerminalButton.showClose = false; // Hide close button for 'New Terminal' button
 
 		this.settingsButton = new Button("");
@@ -262,6 +267,14 @@ class TerminalManager {
 		let url = this.wsUrl + `?sessionId=${sessionId}`;
 		if (this.config.prompt) url += `&prompt=${encodeURIComponent(this.config.prompt)}`;
 		
+		// Attach to an existing PTY session (reload-recover / split-to-window).
+		// When a sessionKey is present, the backend joins the shared PTY instead
+		// of spawning a fresh one, and sends the scrollback tail on connect.
+		const sess0 = this._sessions.get(sessionId);
+		if (sess0?.sessionKey) {
+			url += `&attach=${encodeURIComponent(sess0.sessionKey)}`;
+		}
+		
 		let dir = "";
 		
 		// 0. Explicit directory requested by an external caller (e.g. "Open Terminal Here" from an AI session tab)
@@ -357,12 +370,18 @@ class TerminalManager {
 		const ws = new WebSocket(url);
 		ws.binaryType = 'arraybuffer';
 		ws.onopen = () => {
-			// A new pty session means a fresh screen. term.clear() only wipes the
-			// visible viewport, so also reset() to clear the scrollback buffer
-			// (and terminal state) left over from the previous session.
-			term.reset();
-			term.clear();
-			term.writeln(`Connected to terminal session: ${sessionId}\r\n`);
+			// Attaching to an existing PTY (split-to-window / reload-recover): the
+			// backend sends the scrollback tail as the first binary frame. Do NOT
+			// reset/clear, or we'd wipe that history before it renders.
+			const attaching = Boolean(sess?.sessionKey);
+			if (!attaching) {
+				// A new pty session means a fresh screen. term.clear() only wipes
+				// the visible viewport, so also reset() to clear the scrollback
+				// buffer (and terminal state) left over from the previous session.
+				term.reset();
+				term.clear();
+				term.writeln(`Connected to terminal session: ${sessionId}\r\n`);
+			}
 			this.fit(); // Fit immediately after connection is established
 		};
 		ws.onmessage = (event) => {
@@ -370,23 +389,30 @@ class TerminalManager {
 				// Handle TextMessage (JSON control messages)
 				try {
 					const msg = JSON.parse(event.data);
-					if (msg.type === "terminalInfo") {
+				if (msg.type === "terminalInfo") {
 						const session = this._sessions.get(sessionId);
 						if (session) {
 							session.hostname = msg.hostname;
 							session.cwd = msg.cwd;
+							// Persistent PTY session key (survives window reload / split).
+							session.sessionKey = msg.sessionKey || session.sessionKey;
 							// Sandbox metadata (shared instance id, co-owners, status)
 							session.sandboxId = msg.sandboxID || "";
 							session.sandboxOwners = Array.isArray(msg.sandboxOwners) ? msg.sandboxOwners : [];
 							session.sandboxStatus = msg.sandbox || "";
 						session.sandboxShared = msg.sandboxShared === true;
 						// Shell profile (air-gapped vs networked) drives the net chip.
-						session.sandboxProfile = msg.sandboxProfile || "";
+session.sandboxProfile = msg.sandboxProfile || "";
+						// User-assigned name persisted on the PTY session (re-attach / split).
+						if (msg.name && msg.name.trim()) {
+							session.name = msg.name;
+							session.tabItem.name = msg.name;
+						}
 						this._updateSandboxBadge(sessionId);
-							this._updateTerminalTabName(sessionId);
+						this._updateTerminalTabName(sessionId);
 						}
 						return; // Handled
-					}
+				}
 				} catch (e) {
 					// Not JSON, write as raw text
 				}
@@ -406,12 +432,23 @@ class TerminalManager {
 				
 				while ((match = CWD_UPDATE_REGEX.exec(text)) !== null) {
 					hasMatch = true;
-					const newCwd = match[1];
+					// Format: "hostname|path" or just "path" (backward compat).
+					// The shell emits: printf "\033]9;9;%s|%s\033\\" "$(hostname)" "$PWD"
+					const raw = match[1];
+					const pipeIdx = raw.indexOf('|');
+					const newHostname = pipeIdx > 0 ? raw.slice(0, pipeIdx) : null;
+					const newCwd = pipeIdx > 0 ? raw.slice(pipeIdx + 1) : raw;
 					const session = this._sessions.get(sessionId);
 					if (session) {
 						session.cwd = newCwd;
+						if (newHostname) session.hostname = newHostname;
 						localStorage.setItem('terminalLastDir', newCwd);
 						this._updateTerminalTabName(sessionId);
+					}
+					// Notify the backend so the PTY registry tracks the live cwd + hostname
+					// (visible to other windows via /api/pty-sessions + terminalInfo).
+					if (ws.readyState === WebSocket.OPEN) {
+						ws.send(JSON.stringify({ type: "cwd", content: raw }));
 					}
 					text = text.replace(match[0], '');
 				}
@@ -462,7 +499,7 @@ class TerminalManager {
 	 * Does NOT remove DOM elements or tab items, as those are handled by deleteTerminalSession.
 	 * @param {string} sessionId - The ID of the session to disconnect.
 	 */
-	_disconnectSession(sessionId) {
+	_disconnectSession(sessionId, sendClose = false) {
 		const session = this._sessions.get(sessionId);
 		if (session) {
 			if (session.ws) {
@@ -470,7 +507,13 @@ class TerminalManager {
                 session.ws.onclose = null;
                 session.ws.onerror = null;
                 if (session.ws.readyState === WebSocket.OPEN) {
-				    session.ws.close();
+                    if (sendClose) {
+                        // Explicit user-initiated tab close: tell the backend to
+                        // kill the PTY if this is the last subscriber. If other
+                        // windows/tabs are still attached, the PTY persists.
+                        try { session.ws.send(JSON.stringify({ type: "close" })); } catch (_) {}
+                    }
+                    session.ws.close();
                 }
 			}
 			if (session.term) {
@@ -503,8 +546,9 @@ class TerminalManager {
 			return;
 		}
 		// Create a new tab item for this session
-		const tab = this.sessionTabBar.add({ name: sessionName, id: sessionId });
-		tab.config.id = sessionId; // Ensure config has the session ID
+			const tab = this.sessionTabBar.add({ name: sessionName, id: sessionId });
+			tab.config.id = sessionId; // Ensure config has the session ID
+			tab.on('dblclick', () => this.renameTerminalSession(sessionId));
 		// Store all relevant data for this new session BEFORE connecting, so that
 		// _connectWebSocket can pick up any preset sandbox mode. (Previously the
 		// session was registered after the WebSocket connect, which meant the
@@ -517,10 +561,15 @@ class TerminalManager {
 			// Parsed from `options`, used to pre-join an existing sandbox.
 			sandboxMode: options.sandboxMode || "unsandboxed",
 			sandboxAttachSession: options.sandboxAttachSession || null,
+			// Stable PTY session key. Seeded from `options.attachKey` when booting
+			// an attach (split-to-window / reload-recover); otherwise filled in
+			// from the backend `terminalInfo` message once the PTY is created.
+			sessionKey: options.attachKey || null,
 		};
 		this._sessions.set(sessionId, sessionData);
-		// Hide the empty state message now that we have a session
-		if (this._emptyStateElement) this._emptyStateElement.style.display = 'none';
+		// Update the empty-state panel now that we have a session (hides it and
+		// refreshes the live PTY list when it is shown).
+		this._updateEmptyState();
 		// Establish WebSocket connection for this terminal (reads sandboxMode/
 		// sandboxAttachSession from sessionData above)
 		const ws = this._connectWebSocket(sessionId, term);
@@ -531,10 +580,217 @@ class TerminalManager {
 	}
 
 	/**
-	 * Creates a new terminal session that joins an agent session's shared
-	 * sandbox. Used by the sandbox chip on agent run_command output cards.
-	 * @param {string} agentSessionId - The AI agent session id whose sandbox to join.
+	 * Creates a new terminal session that joins an existing PTY session by its
+	 * stable key (split-to-window / reload-recover). The backend sends the
+	 * scrollback ring on attach, so we do NOT reset/clear the terminal (see
+	 * _connectWebSocket onopen).
+	 * @param {string} key - The PTY session key to join.
 	 */
+	bootAttach(key) {
+		if (!key) return;
+		// Join an existing PTY session (split-to-window / reload-recover). The
+		// backend sends the scrollback ring on attach, so we do NOT reset/clear
+		// the terminal (see _connectWebSocket onopen).
+		return this.createNewTerminalSession({ attachKey: key });
+	}
+
+	/**
+	 * Opens the current terminal session in a new, standalone terminal window
+	 * (?terminal=1&attach=<key>). The backend PTY registry fans the same PTY
+	 * out to both windows, so the original tab keeps working too.
+	 * @param {string} sessionId - The terminal session id to split out.
+	 */
+	openInNewWindow(sessionId) {
+		const session = this._sessions.get(sessionId);
+		const key = session?.sessionKey;
+		if (!key) {
+			window.modal?.toast?.("This terminal has no stable session key yet.");
+			return;
+		}
+		const url = `${location.origin}${location.pathname}?terminal=1&attach=${encodeURIComponent(key)}`;
+		window.open(url, "_blank", "noopener");
+	}
+
+	/**
+	 * Context menu for the "New Terminal" (+) button. Dynamically populated with
+	 * all live PTY sessions (status dot + name + path) plus a "New Terminal" item.
+	 * Triggered on left or right click of the button.
+	 * @param {Event} e - The click event from the button.
+	 */
+	async _showNewTerminalContextMenu(e) {
+		const menu = document.getElementById("new_terminal_context");
+		if (!menu) return;
+		e.preventDefault();
+		e.stopPropagation();
+
+		const sessions = await this.listPtySessions();
+		const localKeys = new Set([...this._sessions.values()].map(s => s.sessionKey).filter(Boolean));
+
+		menu.innerHTML = "";
+
+		for (const info of sessions) {
+			const key = info.key;
+			const attachedLocally = localKeys.has(key);
+			const attachedElsewhere = !attachedLocally && (info.subscribers || 0) > 0;
+
+			const item = document.createElement("ui-menu-item");
+			item.setAttribute("command", `attach:${key}`);
+			if (attachedLocally) item.setAttribute("disabled", "");
+
+			const dot = document.createElement("span");
+			dot.className = "pty-status-dot";
+			if (attachedLocally) dot.classList.add("local");
+			else if (attachedElsewhere) dot.classList.add("remote");
+			else dot.classList.add("idle");
+
+			const label = document.createElement("span");
+			label.className = "pty-menu-label";
+			const name = info.name || (key ? `${key.slice(0, 8)}...` : 'unknown');
+			const path = info.cwd || '';
+			label.textContent = path ? `${name}  ${path}` : name;
+
+			item.append(dot, label);
+			menu.appendChild(item);
+		}
+
+		const newItem = document.createElement("ui-menu-item");
+		newItem.setAttribute("command", "new_terminal");
+		newItem.setAttribute("icon", "add_circle");
+		newItem.textContent = "New Terminal";
+		menu.appendChild(newItem);
+
+		menu.showAt(e);
+	}
+
+	/**
+	 * Handles commands from the new-terminal context menu.
+	 * @param {string} command - "new_terminal" or "attach:<key>".
+	 */
+	_handleNewTerminalCommand(command) {
+		if (command === "new_terminal") {
+			this.createNewTerminalSession();
+		} else if (command.startsWith("attach:")) {
+			const key = command.slice(7);
+			this.createNewTerminalSession({ attachKey: key });
+		}
+	}
+
+	/**
+	 * Window-aware context menu for a terminal tab. Builds a fresh set of
+	 * <ui-menu-item> children on the shared <ui-menu id="terminal_tab_context">
+	 * (which lives empty in index.html) so the targets reflect the live set of
+	 * windows:
+	 *   - MAIN window      -> "Open in New Window" + one "Attach to <title>" per
+	 *                         live standalone window.
+	 *   - STANDALONE window-> "Attach to Main Window" + one "Attach to <title>"
+	 *                         per *other* live standalone window.
+	 * Every move action closes the local tab afterwards; the PTY itself survives
+	 * in the backend registry (idle timer) and is re-adopted by the target window.
+	 * @param {Event} e - The contextmenu event; `e.tab` is the ui-tab-item.
+	 */
+	_showTerminalTabContextMenu(e) {
+		const menu = document.getElementById("terminal_tab_context");
+		if (!menu) return;
+		const sessionId = e.tab?.config?.id;
+		const session = sessionId ? this._sessions.get(sessionId) : null;
+		const key = session?.sessionKey || null;
+		const standalone = terminalSync.isStandalone;
+
+		// Build items dynamically. A session without a stable key yet can't be
+		// moved, so don't open an empty menu in that case.
+		menu.innerHTML = "";
+		const items = [];
+		items.push(this._ctxMenuItem("rename", "edit", "Rename"));
+		if (key) {
+			if (!standalone) {
+				items.push(this._ctxMenuItem("open_in_new_window", "open_in_new", "Open in New Window"));
+				for (const win of terminalSync.windowTitles()) {
+					items.push(this._ctxMenuItem(`attach_to:${win.id}`, "attach_file", `Attach to ${win.title}`));
+				}
+			} else {
+				items.push(this._ctxMenuItem("attach_to:main", "attach_file", "Attach to Main Window"));
+				for (const win of terminalSync.windowTitles()) {
+					if (win.id === terminalSync.instanceId) continue;
+					items.push(this._ctxMenuItem(`attach_to:${win.id}`, "attach_file", `Attach to ${win.title}`));
+				}
+			}
+		}
+		if (items.length === 0) return;
+
+		for (const el of items) menu.appendChild(el);
+		this._activeSessionId = sessionId;
+		this._activeSessionKey = key;
+		menu.showAt(e);
+	}
+
+	// Creates a <ui-menu-item> for the window-aware context menu.
+	_ctxMenuItem(command, icon, label) {
+		const el = document.createElement("ui-menu-item");
+		el.setAttribute("command", command);
+		el.setAttribute("icon", icon);
+		el.textContent = label;
+		return el;
+	}
+
+	// Context-menu command: rename the active terminal tab.
+	_ctxRename() {
+		this.renameTerminalSession(this._activeSessionId);
+	}
+
+	/**
+	 * Prompts the user for a new name and updates the tab label.
+	 * @param {string} sessionId
+	 */
+	async renameTerminalSession(sessionId) {
+		const session = this._sessions.get(sessionId);
+		if (!session) return;
+		const currentName = session.tabItem.name || `Terminal`;
+		const newName = await window.modal.prompt("Enter new terminal name:", "Rename Terminal", currentName);
+		if (newName && newName.trim() !== "") {
+			session.tabItem.name = newName.trim();
+			// Persist the name on the PTY session so re-attach / split-to-window
+			// windows see it via `terminalInfo`.
+			if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+				session.ws.send(JSON.stringify({ type: "rename", content: newName.trim() }));
+			}
+		}
+	}
+
+	// Context-menu command: split this tab's PTY into a new standalone window,
+	// then close the local tab (the PTY keeps living in the registry).
+	_ctxOpenInNewWindow() {
+		const id = this._activeSessionId;
+		if (!id) return;
+		this.openInNewWindow(id);
+		// Close the local tab without auto-creating a replacement — the PTY
+		// lives on in the registry; the empty state offers to re-attach.
+		const session = this._sessions.get(id);
+		this.deleteTerminalSession(id, session?.tabItem || null);
+	}
+
+	// Context-menu command: adopt this tab's PTY into another window, then close
+	// the local tab. `target` is "main" or a standalone instance id.
+	_ctxAttachTo(target) {
+		const key = this._activeSessionKey;
+		const id = this._activeSessionId;
+		if (!key) return;
+		if (target === "main") {
+			terminalSync.attachToMain(key);
+		} else {
+			terminalSync.attachToWindow(target, key);
+		}
+		// Close the local tab without auto-creating a replacement — the PTY
+		// lives on in the registry; the empty state offers to re-attach.
+		if (id) {
+			const session = this._sessions.get(id);
+			this.deleteTerminalSession(id, session?.tabItem || null);
+		}
+		// If this is a standalone window with no tabs left, close it.
+		if (terminalSync.isStandalone && this._sessions.size === 0) {
+			window.close();
+		}
+	}
+
 	openTerminalInAgentSandbox(agentSessionId) {
 		if (!agentSessionId) return;
 		if (!this.conduitStatus?.isRunning) {
@@ -744,11 +1000,21 @@ class TerminalManager {
 	 * and removing its associated DOM elements and tab.
 	 * @param {string} sessionId - The ID of the session to delete.
 	 * @param {TabItem} tab - The TabItem associated with the session.
+	 * @param {Object} [options]
+	 * @param {boolean} [options.noAutoCreate] - When true, do NOT auto-open a
+	 *   fresh terminal if this was the last one. Used by "move" operations
+	 *   (open-in-new-window / attach-to-elsewhere) where the PTY keeps living in
+	 *   the registry and the source window should fall back to the empty state.
+	 * @param {boolean} [options.sendClose] - When true, send a "close" message
+	 *   over the WS before closing it, telling the backend to kill the PTY
+	 *   immediately if this was the last subscriber. Used for explicit user
+	 *   tab-close (X / middle-click). NOT used for move/attach flows or
+	 *   network-drop disconnects (those rely on the idle timer).
 	 */
-	deleteTerminalSession(sessionId, tab) {
+	deleteTerminalSession(sessionId, tab, options = {}) {
 		const session = this._sessions.get(sessionId);
 		if (session) {
-			this._disconnectSession(sessionId); // Close WebSocket and dispose xterm.js
+			this._disconnectSession(sessionId, options.sendClose === true); // Close WebSocket and dispose xterm.js
 			session.containerElement.remove(); // Remove its dedicated DOM container
 			this._sessions.delete(sessionId); // Remove from our internal map
 
@@ -763,10 +1029,9 @@ class TerminalManager {
 				// We just need to clear the old one here.
 				this._activeSessionId = null;
 			}
-			// If this was the last session, automatically open a new one
-			if (this._sessions.size === 0 && this.conduitStatus.isRunning) {
-				this.createNewTerminalSession();
-			}
+			// No more sessions: fall back to the empty state (which lists live
+			// PTYs from the registry that can be re-attached).
+			this._updateEmptyState();
 			
 		} else {
 			console.warn(`Attempted to delete non-existent session: ${sessionId}`);
@@ -799,6 +1064,8 @@ class TerminalManager {
 	_updateTerminalTabName(sessionId) {
 		const session = this._sessions.get(sessionId);
 		if (session && session.tabItem) {
+			// Respect a user-assigned name (set via rename); don't overwrite it.
+			if (session.name) return;
 			let tabDisplayName = `Terminal ${sessionId.split('-')[1]}`; // Default name
 			let fullPathTooltip = '';
 
@@ -980,6 +1247,11 @@ class TerminalManager {
 		const session = this._sessions.get(sessionId);
 		if (!session) return;
 		try { session.ws?.close(); } catch (e) {}
+		// Clear the PTY key so the backend spawns a fresh session with the
+		// updated sandbox config instead of re-attaching to the old PTY.
+		// The old PTY will be reaped by the registry idle timer.
+		session.sessionKey = null;
+		session.term.clear();
 		const ws = this._connectWebSocket(sessionId, session.term);
 		session.ws = ws;
 	}
@@ -1290,15 +1562,118 @@ class TerminalManager {
 		el.style.display = 'none';
 		return el;
 	}
+	/**
+	 * Builds the empty-state panel. When there are no open tabs it lists the
+	 * live PTY sessions still alive in the backend registry (with an Attach
+	 * button per session) so a fresh window can re-join an existing shell.
+	 */
 	_createEmptyStateElement() {
 		const el = document.createElement('div');
 		el.className = 'terminal-background-element';
-		el.innerHTML = `
-			<ui-icon style="font-size: 48px; opacity: 0.5;">terminal</ui-icon>
-			<div class="caption">Connected to Conduit<br/>Press Ctrl+N to create a new terminal session.</div>
-		`;
 		el.style.display = 'none';
+
+		const header = document.createElement('div');
+		header.className = 'pty-empty-header';
+		header.innerHTML = `
+			<ui-icon style="font-size: 40px; opacity: 0.5;">terminal</ui-icon>
+			<div class="caption">No active terminals</div>
+		`;
+
+		const list = document.createElement('div');
+		list.className = 'pty-empty-list';
+
+		el.append(header, list);
+		this._ptyListElement = list;
 		return el;
+	}
+
+	/**
+	 * Fetches the live PTY sessions from the backend.
+	 * @returns {Promise<Array>} session info objects ({key, subscribers, ...}).
+	 */
+	async listPtySessions() {
+		try {
+			const res = await fetch(`${this.baseUrl}/api/pty-sessions`);
+			if (!res.ok) return [];
+			const data = await res.json();
+			return Array.isArray(data) ? data : [];
+		} catch (e) {
+			console.warn("Failed to fetch PTY sessions:", e);
+			return [];
+		}
+	}
+
+	/**
+	 * Populates the empty-state list with live PTY sessions. Each row offers an
+	 * "Attach" button (disabled when a local tab already holds that key).
+	 */
+	async _refreshPtyList() {
+		const list = this._ptyListElement;
+		if (!list) return;
+		const sessions = await this.listPtySessions();
+		const localKeys = new Set([...this._sessions.values()].map(s => s.sessionKey).filter(Boolean));
+		list.replaceChildren();
+		if (sessions.length === 0) {
+			const empty = document.createElement('div');
+			empty.className = 'pty-empty-caption caption';
+			empty.textContent = 'No live PTY sessions. Press Ctrl+N to create a new terminal.';
+			list.append(empty);
+			return;
+		}
+		for (const info of sessions) {
+			const key = info.key;
+			const attachedLocally = localKeys.has(key);
+			const attachedElsewhere = !attachedLocally && (info.subscribers || 0) > 0;
+
+			const row = document.createElement('div');
+			row.className = 'pty-empty-row';
+
+			const dot = document.createElement('span');
+			dot.className = 'pty-status-dot';
+			if (attachedLocally) dot.classList.add('local');
+			else if (attachedElsewhere) dot.classList.add('remote');
+			else dot.classList.add('idle');
+
+			const label = document.createElement('span');
+			label.className = 'pty-menu-label';
+			const name = info.name || (key ? `${key.slice(0, 8)}...` : 'unknown');
+			const path = info.cwd || '';
+			label.textContent = path ? `${name}  ${path}` : name;
+
+			row.append(dot, label);
+
+			if (!attachedLocally) {
+				row.addEventListener('click', () => {
+					this.createNewTerminalSession({ attachKey: key });
+				});
+			} else {
+				row.classList.add('pty-empty-row--disabled');
+			}
+			list.append(row);
+		}
+	}
+
+	/**
+	 * Shows/hides the empty-state panel based on whether any local tab is open,
+	 * and refreshes the live PTY list when it becomes visible.
+	 */
+	_updateEmptyState() {
+		const el = this._emptyStateElement;
+		if (!el) return;
+		if (this._sessions.size === 0) {
+			el.style.display = 'flex';
+			this._refreshPtyList();
+			// Poll for new sessions from other windows
+			if (!this._ptyListPoll) {
+				this._ptyListPoll = setInterval(() => this._refreshPtyList(), 3000);
+			}
+		} else {
+			el.style.display = 'none';
+			if (this._ptyListPoll) {
+				clearInterval(this._ptyListPoll);
+				this._ptyListPoll = null;
+			}
+		}
 	}
 	toggleSettingsPanel(forceState=undefined) {
 		if (window.ui && window.ui.openTerminalSettings) {

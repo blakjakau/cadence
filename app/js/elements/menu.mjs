@@ -69,8 +69,9 @@ export class Menu extends Panel {
 		// clear styling for left/up combos
 		this.removeAttribute("left")
 		this.removeAttribute("up")
+		this.style.maxHeight = ""
 
-		if (origin instanceof PointerEvent) {
+		if (origin instanceof PointerEvent || origin instanceof MouseEvent) {
 			p = {
 				x: origin.clientX + 2,
 				y: origin.clientY + 2,
@@ -90,25 +91,27 @@ export class Menu extends Panel {
 			throw new Error("showAt requires an HTMLElement in the current DOM or a PointerEvent")
 		}
 
-		setTimeout(() => {
-			if (p.x + this.offsetWidth > window.innerWidth) {
-				this.setAttribute("left", "")
-				this.style.left = p.x + p.w - this.offsetWidth
-			}
-			if (p.y + p.h + this.offsetHeight > window.innerHeight) {
-				if (p.y + p.h > window.innerHeight / 2) {
-					// displat ABOVE the orgin
-					this.setAttribute("up", "")
-					this.style.top = "auto" //p.y - (this.offsetHeight-32)
-					this.style.bottom = `${window.innerHeight - p.y}px`
-					this.style.maxHeight = `calc(100vh - ${window.innerHeight - p.y + 16}px)`
-				} else {
-					this.style.maxHeight = `calc(100vh - ${p.y + p.h + 16}px)`
-				}
+		// menu is always laid out (opacity:0, pointer-events:none) so we can
+		// read dimensions synchronously before making it visible
+		if (p.x + this.offsetWidth > window.innerWidth) {
+			this.setAttribute("left", "")
+			this.style.left = p.x + p.w - this.offsetWidth
+		}
+		if (p.y + p.h + this.offsetHeight > window.innerHeight) {
+			if (p.y + p.h > window.innerHeight / 2) {
+				// display ABOVE the origin
+				this.setAttribute("up", "")
+				this.style.top = "auto"
+				this.style.bottom = `${window.innerHeight - p.y}px`
+				this.style.maxHeight = `calc(100vh - ${window.innerHeight - p.y + 16}px)`
 			} else {
 				this.style.maxHeight = `calc(100vh - ${p.y + p.h + 16}px)`
 			}
-		})
+		} else {
+			this.style.maxHeight = `calc(100vh - ${p.y + p.h + 16}px)`
+		}
+
+		this.setAttribute("active", "true")
 
 		const event = new CustomEvent("show")
 		this.dispatchEvent(event)
@@ -163,7 +166,6 @@ export class Menu extends Panel {
 				{ once: true }
 			)
 		})
-		this.setAttribute("active", "true")
 	}
 }
 

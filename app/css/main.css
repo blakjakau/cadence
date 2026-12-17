@@ -1029,6 +1029,39 @@ ui-file-list {
     z-index: 20;
 }
 
+/* Standalone terminal window mode: full-bleed terminal, no app chrome. */
+body.terminal-standalone #menu,
+body.terminal-standalone #statusbar,
+body.terminal-standalone #mainContent,
+body.terminal-standalone #sidebar,
+body.terminal-standalone #omni {
+    display: none !important;
+}
+
+body.terminal-standalone #drawer {
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    height: 100% !important;
+    box-shadow: none;
+    transition: none;
+}
+
+body.terminal-standalone #drawerToggle {
+    display: none;
+}
+
+body.terminal-standalone ui-sidebar-panel#terminal-panel {
+    top: 0;
+    bottom: 0;
+    padding-bottom: 0;
+}
+
+body.terminal-standalone .terminal-panel-container {
+    height: 100%;
+}
+
 #sidebar {
     display: flex;
     flex-direction: row;
@@ -1257,6 +1290,64 @@ ui-sidebar-panel.terminal-panel-container .terminal-containers-wrapper .terminal
     padding: 2px;
 }
 
+/* PTY status dots (shared between context menu and empty-state list) */
+.pty-status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 8px;
+    flex-shrink: 0;
+}
+
+.pty-status-dot.idle {
+    background-color: var(--color-error, #e75c6a);
+}
+
+.pty-status-dot.remote {
+    background-color: var(--color-warning, #e8a838);
+}
+
+.pty-status-dot.local {
+    background-color: var(--color-success, #4caf50);
+}
+
+/* Locally-attached sessions are non-interactive (already open in this window) */
+#new_terminal_context ui-menu-item[disabled] {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.pty-menu-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 300px;
+}
+
+/* Empty-state PTY session rows */
+.pty-empty-row {
+    display: flex;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: var(--borderRadius, 4px);
+    cursor: pointer;
+    transition: background-color 0.15s;
+}
+
+.pty-empty-row:hover {
+    background-color: var(--bg-hover);
+}
+
+.pty-empty-row--disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.pty-empty-row--disabled:hover {
+    background-color: transparent;
+}
+
 ui-tabbar.tabs-inverted {
     display: flex; /* Tabs should be laid out in a row. */
     overflow-x: auto;
@@ -1356,6 +1447,7 @@ ui-tabbar.tabs-inverted {
     align-items: center;
     text-align: center;
     color: var(--text-secondary);
+    overflow:auto;
 }
 .terminal-background-element .caption {
     margin-top: 1em;
