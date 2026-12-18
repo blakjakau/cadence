@@ -3007,8 +3007,12 @@ Snippet: ${r.content || r.snippet || ""}`;
             (session.enableModelLeadPruning !== null && session.enableModelLeadPruning !== undefined)
                 ? !!session.enableModelLeadPruning
                 : aiManager?.config?.modelLeadPruning === true;
+        const expandedScratchpad =
+            (session.expandedScratchpad !== null && session.expandedScratchpad !== undefined)
+                ? !!session.expandedScratchpad
+                : aiManager?.config?.allowExpandedScratchpad === true;
 
-        let names = getToolsForSession(isSubAgent, true, modelLeadPruning).map((t) => t.name);
+        let names = getToolsForSession(isSubAgent, true, modelLeadPruning, expandedScratchpad).map((t) => t.name);
 
         // Same post-gate filters the providers apply for main-agent sessions.
         if (!isSubAgent) {
@@ -3308,8 +3312,12 @@ Snippet: ${r.content || r.snippet || ""}`;
                 }
 
                 const byteSize = new TextEncoder().encode(finalContent).length;
-                if (byteSize > 4096) {
-                    return `Error: Scratchpad content exceeds 4KB limit (${byteSize} bytes / 4096 bytes max). Please keep your notes concise.`;
+                const expanded = (session.expandedScratchpad !== null && session.expandedScratchpad !== undefined)
+                    ? !!session.expandedScratchpad
+                    : (window.ui?.aiManager?.config?.allowExpandedScratchpad === true);
+                const limit = expanded ? 8192 : 4096;
+                if (byteSize > limit) {
+                    return `Error: Scratchpad content exceeds ${limit} byte limit (${byteSize} bytes / ${limit} bytes max). Please keep your notes concise.`;
                 }
 
                 // Snapshot the previous content before overwriting (replace is destructive).

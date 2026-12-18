@@ -137,6 +137,7 @@ export class AgentConfigPanel extends Block {
 					if (key === "defaultSandboxNet") window.ui.aiManager.config.defaultSandboxNet = input.checked;
 					if (key === "defaultAutoMilestones") window.ui.aiManager.config.defaultAutoMilestones = input.checked;
 					if (key === "modelLeadPruning") window.ui.aiManager.config.modelLeadPruning = input.checked;
+					if (key === "allowExpandedScratchpad") window.ui.aiManager.config.allowExpandedScratchpad = input.checked;
 					window.ui.aiManager._updatePromptAreaPlaceholder();
 				}
 			};
@@ -233,6 +234,7 @@ export class AgentConfigPanel extends Block {
 		createToggleRow("default-auto-milestones", "Default Auto-Milestones on 'done'", "Automatically freeze a checkpoint milestone when the agent finishes a cycle in new sessions.", "defaultAutoMilestones");
 		createToggleRow("default-auto-rollback-on-failures", "Default Auto-Rollback on Edit Failures", "Automatically roll back a file when consecutive edits fail.", "defaultAutoRollbackOnFailures");
 		createToggleRow("default-model-lead-pruning", "Default Model-Led Context Pruning", "Let the model proactively prune old context by calling the cull_history tool. New sessions inherit this unless overridden per-session.", "modelLeadPruning");
+		createToggleRow("default-allow-expanded-scratchpad", "Default Allow Expanded Scratchpad", "Double the scratchpad budget from 4KB to 8KB for new sessions. New sessions inherit this unless overridden per-session.", "allowExpandedScratchpad");
 
 		const updateOpenEditsToggle = (isForgiveness) => {
 			if (!isForgiveness) {

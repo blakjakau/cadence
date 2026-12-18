@@ -243,6 +243,7 @@ export class SessionArtifactsPanel extends Block {
         this.autoMilestonesCheckbox = createToggleRow("accordion-auto-milestones", "Auto-Milestones on 'done'", "Automatically freeze a checkpoint milestone when the agent finishes a cycle.", "auto-milestones-toggle-wrapper");
         this.autoRollbackCheckbox = createToggleRow("accordion-auto-rollback", "Auto-Rollback on Edit Failures", "Automatically rollback a file if consecutive edit attempts fail.", "auto-rollback-toggle-wrapper");
         this.modelLeadPruningCheckbox = createToggleRow("accordion-model-lead-pruning", "Model-Led Context Pruning", "Allow Cadence to proactively cull old context via the cull_history tool (per-session; inherits the Agent Config default when unset).", "auto-milestones-toggle-wrapper");
+        this.expandedScratchpadCheckbox = createToggleRow("accordion-expanded-scratchpad", "Allow Expanded Scratchpad", "Double the session scratchpad budget from 4KB to 8KB for long planning sessions. Inherits the Agent Config default when unset.", "auto-milestones-toggle-wrapper");
 
         // Helper to construct a number input row
         const createNumberRow = (id, title, desc, defaultVal, min = 10, max = 95) => {
@@ -420,6 +421,17 @@ export class SessionArtifactsPanel extends Block {
                 // true  = explicitly on;
                 // (null = not set yet; set by UI toggle here to an explicit value).
                 session.enableModelLeadPruning = checked;
+                await this._persistSession(session);
+            }
+        });
+
+        this.expandedScratchpadCheckbox.addEventListener("change", async (e) => {
+            const checked = e.target.checked;
+            const session = this._getTargetSession();
+            if (session) {
+                // Tri-state: true = explicitly on; false = explicitly off.
+                // (null = not set yet; set by this UI toggle to an explicit value.)
+                session.expandedScratchpad = checked;
                 await this._persistSession(session);
             }
         });
@@ -812,9 +824,13 @@ export class SessionArtifactsPanel extends Block {
             } else {
                 const newValue = this.scratchpadEditorInstance.getValue();
                 const byteSize = new TextEncoder().encode(newValue).length;
-                if (byteSize > 4096) {
+                const expanded = (session.expandedScratchpad !== null && session.expandedScratchpad !== undefined)
+                    ? !!session.expandedScratchpad
+                    : (window.ui?.aiManager?.config?.allowExpandedScratchpad === true);
+                const limit = expanded ? 8192 : 4096;
+                if (byteSize > limit) {
                     if (window.modal?.notice) {
-                        await window.modal.notice(`Scratchpad content exceeds 4KB limit (${byteSize} bytes / 4096 bytes max). Please keep your notes concise.`, "Limit Exceeded");
+                        await window.modal.notice(`Scratchpad content exceeds ${limit} byte limit (${byteSize} bytes / ${limit} bytes max). Please keep your notes concise.`, "Limit Exceeded");
                     }
                     return;
                 }
@@ -897,6 +913,7 @@ export class SessionArtifactsPanel extends Block {
         this.autoMilestonesCheckbox.checked = session.autoMilestones ?? (ui.aiManager.config?.defaultAutoMilestones !== false);
         this.autoRollbackCheckbox.checked = session.autoRollbackOnFailures ?? (ui.aiManager.config?.defaultAutoRollbackOnFailures === true);
         this.modelLeadPruningCheckbox.checked = session.enableModelLeadPruning ?? (ui.aiManager.config?.modelLeadPruning === true);
+        this.expandedScratchpadCheckbox.checked = session.expandedScratchpad ?? (ui.aiManager.config?.allowExpandedScratchpad === true);
             this.autoRollbackThresholdInput.value = session.autoRollbackFailureThreshold ?? (ui.aiManager.config?.defaultAutoRollbackThreshold || 3);
 
         // Render implementation plan content if not editing

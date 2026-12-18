@@ -214,14 +214,14 @@ export const tools = [
 		name: "scratchpad_write",
 		description:
 			"Write or update concise notes in the session scratchpad. Kept evergreen in context across "+
-			"turns to retain important discoveries (max 4KB, Markdown format recommended). Use `mode: "+
-			"'append'` to add new notes to existing scratchpad content.",
+			"turns to retain important discoveries (4KB / 4096 bytes total; Markdown format recommended). "+
+			"Use `mode: 'append'` to add new notes to existing scratchpad content.",
 		parameters: {
 			type: "object",
 			properties: {
 				content: {
 					type: "string",
-					description: "Markdown notes or discoveries to keep in the scratchpad (max 4096 bytes total).",
+					description: "Markdown notes or discoveries to keep in the scratchpad (4096 bytes total).",
 				},
 				mode: {
 					type: "string",
@@ -451,19 +451,51 @@ export const tools = [
 ]
 
 /**
+ * Swap in the "expanded scratchpad" description (8192 bytes) for the
+ * scratchpad_write tool when the session's "Allow Expanded Scratchpad" flag
+ * is enabled. Returns a new array — the static `tools` array is never mutated.
+ */
+function withExpandedScratchpad(toolSet) {
+	const expandedDesc =
+		"Write or update concise notes in the session scratchpad. Kept evergreen in context across " +
+		"turns to retain important discoveries (8KB / 8192 bytes total; Markdown format recommended). " +
+		"Use `mode: 'append'` to add new notes to existing scratchpad content.";
+	const expandedContentDesc = "Markdown notes or discoveries to keep in the scratchpad (8192 bytes total).";
+	return toolSet.map((t) => {
+		if (t.name !== "scratchpad_write") return t;
+		return {
+			...t,
+			description: expandedDesc,
+			parameters: {
+				...t.parameters,
+				properties: {
+					...t.parameters.properties,
+					content: { ...t.parameters.properties.content, description: expandedContentDesc },
+				},
+			},
+		};
+	});
+}
+
+/**
  * Resolve the tool set to send for a given session type.
  * - Sub-agent sessions get the reduced subAgentToolsList set (no orchestration tools).
  * - Chat-only sessions (supportsJSONTools === false) get no tools.
  * - Main agent sessions get the full set.
  * - `cull_history` is a main-agent-only, opt-in tool: it is only served to the primary agent
  *   when the `modelLeadPruning` setting is enabled; sub-agents and chat-only sessions never receive it.
+ * - `expandedScratchpad` (default false): when true, the scratchpad_write description is
+ *   overridden to reflect the 8192-byte limit for this session.
  */
-export function getToolsForSession(isSubAgent, supportsJSONTools, modelLeadPruning = false) {
+export function getToolsForSession(isSubAgent, supportsJSONTools, modelLeadPruning = false, expandedScratchpad = false) {
+	let toolSet;
 	if (supportsJSONTools === false) return []
-	if (isSubAgent) return tools.filter((t) => subAgentToolsList.includes(t.name))
-	if (!modelLeadPruning) {
+	if (isSubAgent) toolSet = tools.filter((t) => subAgentToolsList.includes(t.name))
+	else if (!modelLeadPruning) {
 		// Gate: hide cull_history from the main agent unless the user opted in.
-		return tools.filter((t) => t.name !== "cull_history")
+		toolSet = tools.filter((t) => t.name !== "cull_history")
+	} else {
+		toolSet = tools
 	}
-	return tools
+	return expandedScratchpad ? withExpandedScratchpad(toolSet) : toolSet
 }

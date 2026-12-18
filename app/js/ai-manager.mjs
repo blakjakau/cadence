@@ -99,6 +99,7 @@ class AIManager {
 			enableGlowAnimation: localStorage.getItem("aiEnableGlowAnimation") !== "false",
 			commandPolicy: AIManager._loadCommandPolicy(),
 			modelLeadPruning: localStorage.getItem("modelLeadPruning") === "true",
+			allowExpandedScratchpad: localStorage.getItem("allowExpandedScratchpad") === "true",
 		};
 		// NEW: Session TabBar properties
 		this.sessionTabBar = null;

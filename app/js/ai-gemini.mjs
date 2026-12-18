@@ -1206,7 +1206,10 @@ class Gemini extends AI {
                 const modelLeadPruning = (session && session.enableModelLeadPruning !== null && session.enableModelLeadPruning !== undefined)
                     ? !!session.enableModelLeadPruning
                     : window.ui?.aiManager?.config?.modelLeadPruning === true;
-                let filteredTools = getToolsForSession(isSubAgent, this.supportsJSONTools, modelLeadPruning);
+                const expandedScratchpad = (session && session.expandedScratchpad !== null && session.expandedScratchpad !== undefined)
+                    ? !!session.expandedScratchpad
+                    : window.ui?.aiManager?.config?.allowExpandedScratchpad === true;
+                let filteredTools = getToolsForSession(isSubAgent, this.supportsJSONTools, modelLeadPruning, expandedScratchpad);
                     if (!isSubAgent) {
                         const isPlanning = session ? (session.planningMode ?? window.ui?.aiManager?.planningMode === true) : (window.ui?.aiManager?.planningMode === true);
                         filteredTools = filteredTools.filter(t => {
