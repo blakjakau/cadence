@@ -1510,6 +1510,11 @@ const reloadFile = async (tab) => {
 			targetEditor.setSession(tab.config.session);
 			targetEditor.focus();
 		}
+
+		// If a preview (markdown / HTML / image) is currently shown for this tab,
+		// re-render it from the freshly-reloaded content. No-op for background
+		// tabs or tabs not in preview mode.
+		await rerenderTabPreview(tab)
 	} catch (error) {
 		console.error("Error reloading file:", tab.config.name, error)
 		window.modal.notice(
@@ -2979,6 +2984,24 @@ fileList.expand = (item) => {
 	fileList.active = currentTabs?.activeTab?.config?.handle
 }
 
+// True when a tab's .md/.markdown content can be shown in the markdown
+// preview panel. The in-memory "History preview" tab (path "history_preview",
+// opened by ALT+H / the "View History Summary" menu action) is read-only and
+// always opens in viewMode "preview", so it is allowed here even though it is
+// not a real .md file.
+const isMarkdownPreviewable = (tab) => {
+	if (tab.config.path === "history_preview") return true
+	const n = (tab.config.name || "").toLowerCase()
+	return n.endsWith(".md") || n.endsWith(".markdown")
+}
+
+// True when a tab's .html/.htm content can be rendered in the HTML preview
+// panel (a sandboxed iframe).
+const isHtmlPreviewable = (tab) => {
+	const n = (tab.config.name || "").toLowerCase()
+	return n.endsWith(".html") || n.endsWith(".htm")
+}
+
 const updateEditorUI = async (targetEditor, targetMediaView, tab) => {
 	const holder = targetEditor === leftEdit ? ui.leftHolder : ui.rightHolder
 	
@@ -3030,16 +3053,7 @@ const updateEditorUI = async (targetEditor, targetMediaView, tab) => {
 		return;
 	}
 
-	// Markdown preview mode: meaningful for .md files. The in-memory
-	// "History preview" tab (path "history_preview", opened by ALT+H / the
-	// "View History Summary" menu action) is read-only and always opens in
-	// viewMode "preview", so it is allowed here even though it is not a real
-	// .md file. Guarded anyway so a stale value falls back to the normal editor.
-	const isMarkdownPreviewable = (tab) => {
-		if (tab.config.path === "history_preview") return true
-		const n = (tab.config.name || "").toLowerCase()
-		return n.endsWith(".md") || n.endsWith(".markdown")
-	}
+	// Markdown preview mode: meaningful for .md files (see isMarkdownPreviewable).
 	if (tab.config.viewMode === "preview" && isMarkdownPreviewable(tab) && holder.previewView) {
 		holder.previewView.style.display = "block"
 		// Allow the panel to click back into the editor.
@@ -3052,12 +3066,8 @@ const updateEditorUI = async (targetEditor, targetMediaView, tab) => {
 	}
 
 	// HTML preview mode: render the page in a sandboxed iframe for .html/.htm
-	// files. Toggled from the header "Preview" button, the file context menu,
-	// or ALT+P (see `toggle-md-preview`).
-	const isHtmlPreviewable = (tab) => {
-		const n = (tab.config.name || "").toLowerCase()
-		return n.endsWith(".html") || n.endsWith(".htm")
-	}
+	// files (see isHtmlPreviewable). Toggled from the header "Preview" button,
+	// the file context menu, or ALT+P (see `toggle-md-preview`).
 	if (tab.config.viewMode === "preview" && isHtmlPreviewable(tab) && holder.htmlPreviewView) {
 		holder.htmlPreviewView.style.display = "block"
 		// Allow the panel to click back into the editor.
@@ -3129,6 +3139,34 @@ const updateEditorUI = async (targetEditor, targetMediaView, tab) => {
 		fileList.activeItem.changed = true
 	}
 }
+
+// Re-render the preview panel (markdown / HTML / image) currently shown for
+// `tab` after its on-disk content has been reloaded.
+//
+// Preview panels are per-holder and single — each side renders only its *active*
+// tab. For a background tab there is nothing on screen to refresh, so this is a
+// deliberate no-op for non-active tabs (their session is already updated, so a
+// later tab switch shows the fresh content).
+const rerenderTabPreview = async (tab) => {
+	const side = tab.config.side
+	const targetEditor = side === "right" ? rightEdit : leftEdit
+	const targetMediaView = side === "right" ? ui.rightMedia : ui.leftMedia
+	const targetTabs = side === "right" ? window.ui?.rightTabs : window.ui?.leftTabs
+
+	if (targetTabs && targetTabs.activeTab !== tab) {
+		return // background tab — no visible preview to update
+	}
+
+	try {
+		// `updateEditorUI` is the single authoritative renderer: it re-renders
+		// whichever view (md / html / image / edit) is active for this tab, all
+		// from the freshly-reloaded session / on-disk bytes.
+		await updateEditorUI(targetEditor, targetMediaView, tab)
+	} catch (error) {
+		console.error("Error re-rendering preview after reload:", tab.config.name, error)
+	}
+}
+
 leftTabs.click = async (event) => {
 	const tab = event.tab
 	setCurrentEditor(leftEdit)
